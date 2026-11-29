@@ -1771,7 +1771,7 @@ class LoopController(context: Context) {
         if (result != null) {
             setBpm(result)
             if (tapTracker.tapCount == 4 && recordArmed && !playing)
-                tapStartNs = nowNs + (tapTracker.meanIntervalMillis * 1_000_000.0).toLong()
+                tapStartNs = nowNs + (tapTracker.meanIntervalMillis.coerceIn(250.0, 1500.0) * 1_000_000.0).toLong()
         }
         publish()
         return result
@@ -1794,6 +1794,8 @@ class LoopController(context: Context) {
         clockSender?.invoke(0xfa)
         armedAt = 0.0
         updateRecording()
+        if (!metronome) NativeEngine.midi(NativeEngine.METRONOME_CLICK, 0, 1, 0)
+        publish()
     }
 
     @Synchronized fun setBpm(value: Int) {

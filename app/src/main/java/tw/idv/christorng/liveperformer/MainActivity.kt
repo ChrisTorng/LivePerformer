@@ -639,6 +639,9 @@ private fun PerformerScreen() {
         val uiHandler = Handler(Looper.getMainLooper())
         val input = MidiInput(context, { deviceList ->
             uiHandler.post {
+                deviceList.filter { it.outputPorts > 0 }.forEach { device ->
+                    midiSourceNumbers.getOrPut(device.id) { midiSourceNumbers.size + 1 }
+                }
                 midiDevices = deviceList
                 midiLogs.keys.toList().filter { id -> deviceList.none { it.id == id } }
                     .forEach { midiLogs.remove(it) }
@@ -1305,7 +1308,7 @@ private fun PerformerScreen() {
             Text(message, style = MaterialTheme.typography.bodySmall)
                 MidiRoutingSettings(loopState, looper, midiDevices, onMessage = { message = it })
             } else if (settingsPage == SettingsPage.SYSTEM_MIDI) {
-            MidiSystemPanel(midiDevices, midiLogs, midiClockTarget, onClockTarget = { id ->
+            MidiSystemPanel(midiDevices, midiLogs, midiClockTarget, sourceNumbers = midiSourceNumbers, onClockTarget = { id ->
                 midiClockTarget = id
                 midiInputRef.value?.setClockTarget(id)
             })
@@ -1526,7 +1529,7 @@ private fun PerformerScreen() {
                 onDelete = { id -> pendingTrackRemoval = id },
                 onClear = { id -> pendingTrackClear = id },
                 midiMessage = loopState.audioError ?: lastMidiMessage,
-                showInputMeter = inputMeter || monitor || loopState.armed || loopState.recording,
+                showInputMeter = inputMeter || monitor || loopState.tracks.any { it.isAudio && it.id in loopState.recordingInputIds },
                 onRename = { id ->
                     renameTrackId = id
                     renameValue = loopState.tracks.firstOrNull { it.id == id }?.name.orEmpty()

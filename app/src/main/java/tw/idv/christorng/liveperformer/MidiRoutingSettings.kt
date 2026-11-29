@@ -434,12 +434,14 @@ fun MidiSystemPanel(
     devices: List<MidiDeviceView>,
     messagesByDevice: Map<Int, List<String>>,
     clockTargetId: Int?,
-    onClockTarget: (Int?) -> Unit
+    onClockTarget: (Int?) -> Unit,
+    sourceNumbers: Map<Int, Int> = emptyMap()
 ) {
     Text("MIDI 裝置／測試", style = MaterialTheme.typography.titleMedium)
     if (devices.isEmpty()) Text("尚未偵測到 MIDI 裝置，請確認 USB Host 與供電。")
     devices.forEach { device ->
-        Text(device.name + "（ID " + device.id + "）" +
+        Text((sourceNumbers[device.id]?.let { MidiDiagnostics.sourceNumber(it) + " " } ?: "") +
+            device.name + "（ID " + device.id + "）" +
             " · 輸入到 App：" + device.outputPorts + " 埠" +
             " · App 輸出：" + device.inputPorts + " 埠",
             style = MaterialTheme.typography.bodySmall)
