@@ -103,7 +103,19 @@ fun MidiRoutingSettings(
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (!showEditor) {
-        Text("MPK Note A：鼓組 · Note B：Bass", style = MaterialTheme.typography.titleMedium)
+        Text("MPK Note 預設", style = MaterialTheme.typography.titleMedium)
+        for ((bank, range) in listOf("A" to 36..43, "B" to 44..51)) {
+            val overrides = state.midiRoutes.filter { it.kind == "note" && it.channel in setOf(-1, 1) &&
+                it.first <= range.last && it.last >= range.first }
+            val destinations = overrides.map { route ->
+                val track = state.tracks.firstOrNull { it.id == route.trackId }?.name ?: "未指定"
+                track + " (" + route.first + "–" + route.last + ")"
+            }.distinct()
+            Text("Bank $bank · ${range.first}–${range.last} → " +
+                if (destinations.isEmpty()) (if (bank == "A") "鼓組" else "Bass")
+                else destinations.joinToString("、") + "（自訂）",
+                style = MaterialTheme.typography.bodySmall)
+        }
         Text("專案調性：${state.projectKey.label} · Bass 預設 " +
             (0..7).joinToString(" ") { MidiPitch.name(state.projectKey.pitch(3, it)) },
             style = MaterialTheme.typography.bodySmall)
@@ -198,7 +210,7 @@ fun MidiRoutingSettings(
         }
         }
         } else {
-        Text(if (editingId == null) "新增 MIDI 路由" else "編輯第 " + editingId + " 條路由",
+        Text(if (editingId == null) "新增 MIDI 路由" else "編輯 MIDI 路由",
             style = MaterialTheme.typography.titleMedium)
         Text("MIDI 來源", style = MaterialTheme.typography.labelLarge)
         MidiChoice(if (deviceKey == "*") "任何 MIDI 裝置" else
@@ -237,6 +249,10 @@ fun MidiRoutingSettings(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f))
         }
+        if (kind == "note" && channel == "2" && first == "36" && last == "43")
+            Text("MPK Bank A（鼓組預設）", style = MaterialTheme.typography.bodySmall)
+        if (kind == "note" && channel == "2" && first == "44" && last == "51")
+            Text("MPK Bank B（Bass 預設）", style = MaterialTheme.typography.bodySmall)
         Text("目標音軌", style = MaterialTheme.typography.labelLarge)
         MidiChoice(state.tracks.firstOrNull { it.id == targetTrack }?.name ?:
             if (targetTrack == 0) "整體控制" else "請選擇音軌",

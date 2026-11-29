@@ -105,6 +105,41 @@ class TapMultiRouteAndroidTest {
         }
     }
 
+    @Test fun bassKeyChangesImmediatelyAndReleasesOriginalPitch() {
+        val loop = controller()
+        try {
+            loop.newProject(true)
+            val bass = loop.state.value.tracks.first { it.name == "貝斯" }
+            loop.selectTrack(bass.id)
+            val on = MidiEvent("mpk-test", "MPKmini2", 1, 1, 0x91, 44, 100)
+            val off = on.copy(status = 0x81, data2 = 0)
+            loop.onExternalMidi(on)
+            assertTrue(36 in loop.state.value.keyboardNotes)
+            loop.setProjectKey(6, "major")
+            loop.onExternalMidi(off)
+            assertFalse(36 in loop.state.value.keyboardNotes)
+            loop.onExternalMidi(on)
+            assertTrue(42 in loop.state.value.keyboardNotes)
+            loop.onExternalMidi(off)
+            assertFalse(42 in loop.state.value.keyboardNotes)
+            assertTrue(loop.applyMpkMiniMk2Preset("mpk-test"))
+            loop.setProjectKey(9, "minor")
+            loop.onExternalMidi(on)
+            assertTrue(45 in loop.state.value.keyboardNotes)
+            loop.onExternalMidi(off)
+            val json = loop.exportDocument(false)
+            loop.newProject(true)
+            loop.importDocument(json)
+            assertEquals(ProjectKey(9, "minor"), loop.state.value.projectKey)
+            loop.onExternalMidi(on)
+            assertTrue(45 in loop.state.value.keyboardNotes)
+            loop.onExternalMidi(off)
+        } finally {
+            loop.newProject(false)
+            loop.close()
+        }
+    }
+
     @Test fun independentRouteJsonIsAtomicAndLeavesNotesUnchanged() {
         val loop = controller()
         try {
