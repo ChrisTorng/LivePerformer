@@ -141,12 +141,13 @@ private fun PerformerScreen() {
     val projectStorage = remember(context) { ProjectStorage(context) }
     var projectSession by remember(projectStorage) { mutableStateOf(projectStorage.session()) }
     val loopState by looper.state.collectAsState()
-    var lastMidiMessage by remember { mutableStateOf("MIDI：等待輸入") }
+    var lastMidiMessage by remember { mutableStateOf("MIDI —") }
+    val midiSourceNumbers = remember { mutableMapOf<Int, Int>() }
     val keyboard = remember(context, looper) {
         PianoKeyboardView(context).apply {
             sendMidi = { type, channel, note, velocity ->
                 looper.onMidi(type, channel, note, velocity)
-                lastMidiMessage = "觸控 · " + MidiDiagnostics.format(MidiEvent(
+                lastMidiMessage = "觸 " + MidiDiagnostics.compact(MidiEvent(
                     "touch", "觸控鍵盤", 0, 0,
                     (if (type == NativeEngine.NOTE_ON) 0x90 else 0x80) or channel,
                     note, velocity))
@@ -661,7 +662,8 @@ private fun PerformerScreen() {
                 val formatted = MidiDiagnostics.format(event)
                 midiLogs[event.deviceId] =
                     (listOf(formatted) + previous).take(50)
-                lastMidiMessage = "${event.deviceName.take(16)} · $formatted"
+                val number = midiSourceNumbers.getOrPut(event.deviceId) { midiSourceNumbers.size + 1 }
+                lastMidiMessage = MidiDiagnostics.sourceNumber(number) + " " + MidiDiagnostics.compact(event)
             }
         })
         midiInputRef.value = input

@@ -271,14 +271,14 @@ assert 'hide(WindowInsetsCompat.Type.systemBars())' in activity
 assert 'override fun onWindowFocusChanged(hasFocus: Boolean)' in activity
 assert 'BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE' in activity
 assert 'Modifier.width(42.dp).height(172.dp)' in panel
-assert 'Text("−")' not in panel and 'Text("+")' not in panel
+assert 'onBaseNote' in panel
 assert 'lastMidiMessage' in activity
 focus = looper.split('fun selectTrack(id: Int)', 1)[1].split('fun addTrack(', 1)[0]
 assert 'inputTargetIds.clear()' in focus and 'inputTargetIds += id' in focus
 number_toggle = looper.split('fun toggleInputTarget(id: Int)', 1)[1].split('private fun isDrumTrack(', 1)[0]
 assert 'if (!inputTargetIds.add(id)) {' in number_toggle
 assert 'inputTargetIds.remove(id)' in number_toggle
-assert 'releaseLiveTrack(id)' in number_toggle
+assert 'releaseDepartedInputs(previous, inputTargetIds)' in number_toggle
 assert 'InputRoutingPolicy.keyboardDestinations' in looper
 assert 'isCountInPreRoll' in looper and 'fun isCountInPreRoll' in math
 assert '"metronome-toggle"' in looper and 'NativeEngine.METRONOME_CLICK' in looper

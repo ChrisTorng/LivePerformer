@@ -11,7 +11,7 @@ class TapMultiRouteAndroidTest {
     private fun controller() = LoopController(
         InstrumentationRegistry.getInstrumentation().targetContext)
 
-    @Test fun tapArmedRecordingStartsOnFourthTapWhileNormalPlayUsesCountIn() {
+    @Test fun tapArmedRecordingStartsOnNextBeatWhileNormalPlayUsesCountIn() {
         val loop = controller()
         try {
             loop.newProject(true)
@@ -21,6 +21,9 @@ class TapMultiRouteAndroidTest {
             assertFalse(loop.state.value.playing)
             listOf(1_000L, 1_500L, 2_000L, 2_500L).forEach { loop.tapTempo(it) }
             assertEquals(120, loop.state.value.bpm)
+            assertTrue(loop.state.value.tapStartPending)
+            assertFalse(loop.state.value.recording)
+            loop.tapTempo(3_000L)
             assertTrue(loop.state.value.recording)
             assertEquals(0, loop.state.value.countInBeatsLeft)
             loop.recordPause()
@@ -31,6 +34,33 @@ class TapMultiRouteAndroidTest {
             loop.playStop()
             Thread.sleep(35)
             assertTrue(loop.state.value.countInBeatsLeft > 0)
+        } finally {
+            loop.newProject(false)
+            loop.close()
+        }
+    }
+
+    @Test fun switchingTracksWhileRecordingFollowsInputImmediately() {
+        val loop = controller()
+        try {
+            loop.newProject(true)
+            loop.setCountInEnabled(false)
+            val piano = loop.state.value.tracks.first { it.name == "鋼琴" }
+            val lead = loop.state.value.tracks.first { it.name == "Lead" }
+            loop.recordPause()
+            loop.playStop()
+            loop.onMidi(NativeEngine.NOTE_ON, 0, 60, 100)
+            loop.onMidi(NativeEngine.NOTE_OFF, 0, 60, 0)
+            loop.selectTrack(lead.id)
+            assertEquals(setOf(lead.id), loop.state.value.recordingInputIds)
+            loop.onMidi(NativeEngine.NOTE_ON, 0, 67, 100)
+            loop.onMidi(NativeEngine.NOTE_OFF, 0, 67, 0)
+            assertTrue(loop.state.value.recording)
+            assertEquals(1, loop.state.value.tracks.first { it.id == piano.id }.notes)
+            assertEquals(1, loop.state.value.tracks.first { it.id == lead.id }.notes)
+            loop.setBpm(160)
+            assertTrue(loop.state.value.recording)
+            loop.recordPause()
         } finally {
             loop.newProject(false)
             loop.close()

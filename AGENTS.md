@@ -13,3 +13,5 @@
 - Finished LivePerformer PRs must be CI-verified and merged into main in dependency order, not left open; use direct main changes when appropriate. Do not skip checks or overwrite features stacked on older branches.
 
 - Keep settings compact and task-oriented. Move technical MIDI explanations outside the settings screen. Project key is the default for Bass; explicit routes may override it. Test immediate application without restarting.
+
+- Live MIDI recording follows current enabled input tracks. Keep pass finalization separate from input selection; UI record indicators must reflect actual capture destinations. TAP updates from the second point, uses a rolling four-point average and starts a stopped armed take on the next beat. Keep main-stage MIDI diagnostics compact (numbered sources, full message payload; full names only in settings).

@@ -59,7 +59,10 @@ data class LoopView(
     val inputPeak: Float = 0f,
     val inputRoute: String = "",
     val inputTimestampReliable: Boolean = false,
-    val projectKey: ProjectKey = ProjectKey()
+    val projectKey: ProjectKey = ProjectKey(),
+    val recordingInputIds: Set<Int> = emptySet(),
+    val tapStartPending: Boolean = false,
+    val tempoLocked: Boolean = false
 )
 
 /**
@@ -226,6 +229,8 @@ class LoopController(context: Context) {
     private var recordingTargets: Set<Int> = emptySet()
     private val tapTracker = TapTempoTracker()
     private var lastTapMillis = 0L
+    private var lastTapNs = 0L
+    private var tapStartNs = 0L
     private var skipInitialTapClick = false
     private var nextMidiRouteId = 1
     @Volatile private var clockSender: ((Int) -> Unit)? = null
@@ -411,6 +416,8 @@ class LoopController(context: Context) {
         heldRecordingNotesByTrack.clear()
         armedTargets = emptySet()
         recordingTargets = emptySet()
+        tapStartNs = 0L
+        tapTracker.reset()
         keysDown.clear()
         keyVelocities.clear()
         countInActive = false
@@ -775,7 +782,12 @@ class LoopController(context: Context) {
                     if (it.id in audioTargets) 1f else (it.pcm.size.toFloat() / loopSamples().coerceAtLeast(1)))
             }, midiRoutes.toList(), countInEnabled, countInBars, countLeft,
             tapTracker.tapCount, audioError, audioCapture?.peak ?: 0f,
-            audioCapture?.routedName.orEmpty(), audioCapture?.timestampReliable ?: false, projectKey)
+            audioCapture?.routedName.orEmpty(), audioCapture?.timestampReliable ?: false, projectKey,
+            when {
+                recordingTrack != null -> selectedMidiInputs() + audioTargets
+                armedTrack != null -> armedTargets
+                else -> emptySet()
+            }, tapStartNs != 0L, audioTargets.isNotEmpty())
     }
 
     private fun publish() {
@@ -867,6 +879,8 @@ class LoopController(context: Context) {
     }
 
     private fun stopRecord(at: Double) {
+        tapStartNs = 0L
+        tapTracker.reset()
         if (recordingTrack != null || audioTargets.isNotEmpty()) {
             if (audioTargets.isNotEmpty()) finishAudio()
             if (recordingTrack != null) finishRecordingPass(at)
@@ -883,6 +897,8 @@ class LoopController(context: Context) {
         armedTrack = null
         armedTargets = emptySet()
         recordingTargets = emptySet()
+        tapStartNs = 0L
+        tapTracker.reset()
         countInActive = false
     }
 
@@ -996,10 +1012,11 @@ class LoopController(context: Context) {
                     audioFinalizeNs = clockNs + ((takeCompensationMs.coerceAtLeast(0f) + 80f) * 1_000_000).toLong()
                 finishRecordingPass(recordStart + length - 1)
                 recordStart += length
-                recordingTargets = recordingTargets.filterTo(linkedSetOf()) { id ->
-                    tracks.any { it.id == id && !it.isAudio }
-                }
-                recordingTrack = recordingTargets.firstOrNull()
+                val wasMidi = recordingTargets.any { id -> tracks.any { it.id == id && !it.isAudio } }
+                recordingTargets = selectedMidiInputs()
+                // A MIDI session remains active while changing destinations, even if
+                // no MIDI input is selected momentarily. Audio-only capture ends after its pass.
+                recordingTrack = recordingTargets.firstOrNull() ?: if (wasMidi) recordingTrack else null
                 if (recordingTrack == null) break
             }
         }
@@ -1007,6 +1024,11 @@ class LoopController(context: Context) {
 
     @Synchronized private fun tick() {
         val now = System.nanoTime()
+        if (tapStartNs != 0L && now >= tapStartNs) {
+            tapStartNs = 0L
+            if (armedTrack != null && !playing) startRecordingFromTap()
+        }
+        if (tapStartNs == 0L && tapTracker.tapCount > 0 && now - lastTapNs > 2_000_000_000L) tapTracker.reset()
         advance(now)
         updateRecording()
         audioCapture?.error?.let {
@@ -1079,6 +1101,8 @@ class LoopController(context: Context) {
     /** Transport has Play/Stop semantics, never resume-from-middle. */
     @Synchronized fun playStop() {
         if (calibratingInput) return
+        tapStartNs = 0L
+        tapTracker.reset()
         val now = System.nanoTime()
         advance(now)
         if (playing) {
@@ -1135,6 +1159,8 @@ class LoopController(context: Context) {
             if (audioTargets.isNotEmpty()) finishAudio()
             ensureAudioInput()
         }
+        tapStartNs = 0L
+        tapTracker.reset()
         preRollEvents.clear()
         takeHasNotes = false
         heldRecordingNotesByTrack.clear()
@@ -1228,17 +1254,54 @@ class LoopController(context: Context) {
         }
     }
 
+    private fun selectedMidiInputs(): Set<Int> =
+        inputTargetIds.filterTo(linkedSetOf()) { id -> tracks.any { it.id == id && !it.isAudio } }
+
+    /** Input selection is authoritative for MIDI capture. Pass participants are retained
+     * only to finalize their notes/expression and suppress their old take until the boundary. */
+    private fun syncRecordingInputs(previous: Set<Int>) {
+        advance(System.nanoTime())
+        val selected = selectedMidiInputs()
+        if (armedTrack != null) {
+            armedTargets = armedTargets.filter { id -> tracks.any { it.id == id && it.isAudio } }.toSet() + selected
+            preRollEvents.removeAll { it.trackId !in armedTargets }
+            // Keep the armed session if inputs are temporarily empty.
+        }
+        if (recordingTrack != null) {
+            (previous - selected).forEach { id ->
+                val track = tracks.firstOrNull { it.id == id && !it.isAudio } ?: return@forEach
+                heldRecordingNotesByTrack[id]?.toList()?.forEach { note ->
+                    capture(track, NativeEngine.NOTE_OFF, note, 0, absoluteTick)
+                }
+            }
+            recordingTargets = recordingTargets + selected
+        }
+    }
+
     private fun releaseDepartedInputs(previous: Set<Int>, current: Set<Int>) {
-        (previous - current).forEach(::releaseLiveTrack)
+        syncRecordingInputs(previous)
+        // A focus change must not send All Sounds Off to an existing playing loop.
+        val departed = previous - current
+        val iterator = liveInputOwners.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            val note = entry.key.substringAfterLast(':').toIntOrNull() ?: continue
+            (entry.value intersect departed).forEach { id ->
+                tracks.firstOrNull { it.id == id }?.let { dispatchToTrack(it, NativeEngine.NOTE_OFF, note, 0) }
+                entry.value.remove(id)
+            }
+            if (entry.value.isEmpty()) iterator.remove()
+        }
     }
 
     /** Numbered track handles toggle additional input targets without changing the focused track. */
     @Synchronized fun toggleInputTarget(id: Int) {
         if (tracks.none { it.id == id }) return
+        val previous = inputTargetIds.toSet()
         if (!inputTargetIds.add(id)) {
             inputTargetIds.remove(id)
-            releaseLiveTrack(id)
         }
+        releaseDepartedInputs(previous, inputTargetIds)
         changed()
     }
 
@@ -1276,7 +1339,8 @@ class LoopController(context: Context) {
             (type == NativeEngine.CONTROLLER && a == 11)) {
             val note = a.coerceIn(0, 127)
             val velocity = b.coerceIn(0, 127)
-            if (track.id in recordingTargets) {
+            if (recordingTrack != null && track.id in inputTargetIds) {
+                recordingTargets = recordingTargets + track.id
                 capture(track, type, note, velocity, absoluteTick)
             } else if (countInActive && track.id in armedTargets &&
                 LoopMath.isCountInPreRoll(countInProgress,
@@ -1678,15 +1742,25 @@ class LoopController(context: Context) {
     @Synchronized fun applyMpkMiniMk2StagePreset(deviceKey: String): Boolean =
         applyMpkMiniMk2ControlsPreset(deviceKey)
 
-    /** Tap always sounds; fourth tap starts an armed stopped take, without count-in. */
+    /** Four taps set tempo; a stopped armed session starts on the next predicted beat. */
     @Synchronized fun tapTempo(nowMillis: Long = android.os.SystemClock.elapsedRealtime()): Int? {
+        val nowNs = System.nanoTime()
+        if (tapStartNs != 0L && armedTrack != null && !playing) {
+            tapStartNs = 0L
+            startRecordingFromTap()
+            publish()
+            return bpm
+        }
         val accent = tapTracker.tapCount == 0 || nowMillis - lastTapMillis > 2_000L
-        NativeEngine.midi(NativeEngine.METRONOME_CLICK, 0, if (accent) 1 else 0, 0)
+        if (!playing || !metronome)
+            NativeEngine.midi(NativeEngine.METRONOME_CLICK, 0, if (accent) 1 else 0, 0)
         lastTapMillis = nowMillis
+        lastTapNs = nowNs
         val result = tapTracker.tap(nowMillis)
         if (result != null) {
             setBpm(result)
-            if (armedTrack != null && !playing) startRecordingFromTap()
+            if (tapTracker.tapCount == 4 && armedTrack != null && !playing)
+                tapStartNs = nowNs + (60_000_000_000L / bpm)
         }
         publish()
         return result
@@ -1694,10 +1768,12 @@ class LoopController(context: Context) {
 
     private fun startRecordingFromTap() {
         if (armedTrack == null) return
+        tapStartNs = 0L
+        tapTracker.reset()
         absoluteTick = 0.0
         // Preserve tick-zero notes of existing tracks while avoiding duplicate click.
         lastScheduled = -0.01
-        skipInitialTapClick = true
+        skipInitialTapClick = false
         clockNs = System.nanoTime()
         playing = true
         countInActive = false
@@ -1710,9 +1786,11 @@ class LoopController(context: Context) {
 
     @Synchronized fun setBpm(value: Int) {
         advance(System.nanoTime())
-        if (audioTargets.isNotEmpty() || armedTargets.any { id -> tracks.any { it.id == id && it.isAudio } }) stopRecord(absoluteTick)
-        bpm = value.coerceIn(40, 240)
-        changed()
+        // An in-progress PCM take has a fixed sample count. Never stop a take just
+        // because TAP changed tempo. An armed but not yet started audio take is safe.
+        if (audioTargets.isNotEmpty()) return
+        val next = value.coerceIn(40, 240)
+        if (bpm != next) { bpm = next; changed() }
     }
     @Synchronized fun setQuantization(division: Int) {
         require(division in LoopMath.supportedQuantization)

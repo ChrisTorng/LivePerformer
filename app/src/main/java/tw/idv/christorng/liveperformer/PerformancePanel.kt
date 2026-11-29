@@ -303,8 +303,10 @@ fun PerformancePanel(
                 Text(if (state.tapCount == 0) "TAP" else "TAP ${state.tapCount}/4",
                     color = MaterialTheme.colorScheme.primary, fontSize = 12.sp, maxLines = 1)
                 Text(when {
+                    state.tempoLocked -> "音訊鎖速"
+                    state.tapStartPending -> "下拍錄製"
                     state.countInBeatsLeft > 0 -> "預備${state.countInBeatsLeft}拍"
-                    state.recording -> "錄製中"
+                    state.recording -> if (state.recordingInputIds.isEmpty()) "無錄製軌" else "錄製中"
                     state.armed -> "待錄"
                     else -> "打拍"
                 }, color = if (state.recording || state.armed)
@@ -392,11 +394,17 @@ fun PerformancePanel(
                                     verticalArrangement = Arrangement.Center) {
                                     Text("${trackIndex + 1}", fontSize = 14.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (track.id in state.inputTargetIds)
-                                            Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface)
+                                        color = when {
+                                            track.id in state.recordingInputIds -> Color(0xFFEF4444)
+                                            track.id in state.inputTargetIds -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.onSurface
+                                        })
                                     Box(Modifier.size(6.dp).background(
-                                        if (track.id in state.inputTargetIds)
-                                            Color(0xFFEF4444) else Color.Transparent, CircleShape))
+                                        when {
+                                            track.id in state.recordingInputIds -> Color(0xFFEF4444)
+                                            track.id in state.inputTargetIds -> MaterialTheme.colorScheme.primary
+                                            else -> Color.Transparent
+                                        }, CircleShape))
                                 }
                             }
                             Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -544,15 +552,17 @@ fun PerformancePanel(
                         size = Size(size.width * state.inputPeak.coerceIn(0f, 1f), size.height))
                 }
             }
-            Text(midiMessage, modifier = Modifier.weight(1f).padding(horizontal = 5.dp),
-                fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.primary)
+            BoxWithConstraints(Modifier.weight(1f).padding(horizontal = 1.dp)) {
+                val size = if (maxWidth < 135.dp) 9.sp else 11.sp
+                Text(midiMessage, fontSize = size, maxLines = 2,
+                    color = MaterialTheme.colorScheme.primary)
+            }
             if (keyboardMode == KeyboardMode.MONITOR) {
                 Text("${MidiPitch.name(firstKey)}–${MidiPitch.name(lastKey)}", fontSize = 11.sp)
             } else if (keyboardMode == KeyboardMode.PLAY) {
-                SmallAction("−", { onBaseNote((KeyboardOctaveRange.floorC(baseNote) - 12).coerceAtLeast(0)) })
+                Text("−", Modifier.clickable { onBaseNote((KeyboardOctaveRange.floorC(baseNote) - 12).coerceAtLeast(0)) }.padding(6.dp), fontSize = 12.sp)
                 Text("${MidiPitch.name(firstKey)}–${MidiPitch.name(lastKey)}", fontSize = 10.sp)
-                SmallAction("+", { onBaseNote((KeyboardOctaveRange.floorC(baseNote) + 12).coerceAtMost(96)) })
+                Text("+", Modifier.clickable { onBaseNote((KeyboardOctaveRange.floorC(baseNote) + 12).coerceAtMost(96)) }.padding(6.dp), fontSize = 12.sp)
             }
         }
         if (keyboardMode != KeyboardMode.HIDDEN) {
