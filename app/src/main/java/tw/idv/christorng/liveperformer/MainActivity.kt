@@ -1173,6 +1173,8 @@ private fun PerformerScreen() {
                 style = MaterialTheme.typography.bodySmall)
             } else if (settingsPage == SettingsPage.PROJECT) {
             HorizontalDivider()
+            ProjectKeySettings(loopState, looper)
+            HorizontalDivider()
             Text("目前專案", style = MaterialTheme.typography.titleMedium)
             Text((projectSession.currentProject?.removeSuffix(ProjectStorage.PROJECT_EXTENSION)
                 ?: "未命名專案（尚未指定儲存檔案）") +
@@ -1290,12 +1292,12 @@ private fun PerformerScreen() {
                 style = MaterialTheme.typography.bodySmall)
             Text(message, style = MaterialTheme.typography.bodySmall)
             } else if (settingsPage == SettingsPage.MIDI) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = { importMidiRoutes.launch(arrayOf("application/json", "*/*")) }) {
-                    Text("載入路由 JSON")
+                    Text("匯入路由")
                 }
                 OutlinedButton(onClick = { exportMidiRoutes.launch("Akai-MPK-MKII.routes.json") }) {
-                    Text("匯出路由 JSON")
+                    Text("匯出路由")
                 }
             }
             Text(message, style = MaterialTheme.typography.bodySmall)

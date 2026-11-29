@@ -17,6 +17,16 @@ class MidiRoutingTest {
         assertEquals(36 to 0, a.noteFor(message(0x81, 36, 0)))
     }
 
+    @Test fun projectScaleFollowsKeyAndPreservesExplicitRoutes() {
+        val route = MidiRoute(1, "*", 1, "note", 44, 51, 2, "scale", 36, followProjectKey = true)
+        val fSharp = ProjectKey(6, "major")
+        assertEquals(listOf(42,44,46,47,49,51,53,54), (44..51).map { route.noteFor(message(0x91, it, 80), fSharp)!!.first })
+        assertEquals(45 to 80, route.noteFor(message(0x91, 46, 80), ProjectKey(6, "minor")))
+        assertEquals(36 to 80, route.noteFor(message(0x91, 44, 80)))
+        assertEquals(36 to 80, route.copy(followProjectKey = false).noteFor(message(0x91, 44, 80), fSharp))
+        assertEquals(42, fSharp.pitch(3, 0))
+    }
+
     @Test fun ccPadsMomentaryCanTriggerNotesAndReleaseThem() {
         val cc = MidiRoute(3, "mpk", 1, "cc", 20, 27, 2, "note", 48)
         assertEquals(48 to 100, cc.noteFor(message(0xb1, 20, 127)))

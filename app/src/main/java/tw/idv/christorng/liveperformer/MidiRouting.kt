@@ -35,7 +35,8 @@ data class MidiRoute(
     val scaleMode: String = "major",
     val noteMap: List<Int> = emptyList(),
     /** legacy keeps pre-v0.4.9 behavior; press-toggle toggles on CC >=64, ignoring release. */
-    val ccMode: String = "legacy"
+    val ccMode: String = "legacy",
+    val followProjectKey: Boolean = false
 ) {
     companion object {
         val ccModes = setOf("legacy", "press-toggle", "absolute", "momentary")
@@ -62,8 +63,12 @@ data class MidiRoute(
                 else event.kind == 0xc0) &&
             event.data1 in first..last
 
+    fun scalePitch(offset: Int, projectKey: ProjectKey): Int =
+        if (followProjectKey) projectKey.pitch(noteBase.coerceAtLeast(0) / 12, offset)
+        else MidiPitch.scale(noteBase.coerceAtLeast(0), offset, scaleMode)
+
     /** Convert a Note/CC pad to a playable note. CC pads should be Momentary (127 press / 0 release). */
-    fun noteFor(event: MidiEvent): Pair<Int, Int>? {
+    fun noteFor(event: MidiEvent, projectKey: ProjectKey = ProjectKey()): Pair<Int, Int>? {
         if (action !in setOf("note", "scale", "custom", "drum-pads") || !matches(event)) return null
         val sourceDown = if (kind == "note") event.kind == 0x90 && event.data2 > 0
             else event.data2 >= 64
@@ -71,7 +76,7 @@ data class MidiRoute(
         val pitch = when (action) {
             "custom" -> noteMap.getOrNull(offset) ?: return null
             "drum-pads" -> DrumPads.gmNotes.getOrNull(offset) ?: return null
-            "scale" -> MidiPitch.scale(noteBase.coerceAtLeast(0), offset, scaleMode)
+            "scale" -> scalePitch(offset, projectKey)
             else -> if (noteBase >= 0) noteBase + offset else event.data1
         }
         if (pitch !in 0..127) return null
@@ -80,6 +85,15 @@ data class MidiRoute(
         } else 0
         return pitch to velocity
     }
+}
+
+/** Unspecified keeps the historical C-major eight-pad layout; keyboard remains free. */
+data class ProjectKey(val tonic: Int = -1, val mode: String = "major") {
+    val label: String get() = if (tonic == -1) "未指定" else
+        MidiPitch.names[tonic] + (if (mode == "minor") " 小調" else " 大調")
+    fun pitch(octaveGroup: Int, offset: Int): Int = MidiPitch.scale(
+        octaveGroup * 12 + tonic.coerceAtLeast(0), offset,
+        if (tonic == -1) "major" else mode)
 }
 
 /** MIDI numbers are always semitone-based, regardless of the CC controller number. */

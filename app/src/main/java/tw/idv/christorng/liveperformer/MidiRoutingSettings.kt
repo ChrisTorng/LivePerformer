@@ -35,12 +35,29 @@ private fun MidiChoice(
 }
 
 @Composable
+fun ProjectKeySettings(state: LoopView, looper: LoopController) {
+    Text("調性", style = MaterialTheme.typography.titleMedium)
+    MidiChoice(state.projectKey.label,
+        listOf("-1:major" to "未指定") + listOf("major", "minor").flatMap { mode ->
+            MidiPitch.names.mapIndexed { i, _ -> "$i:$mode" to ProjectKey(i, mode).label }
+        }, { value ->
+            val parts = value.split(":")
+            looper.setProjectKey(parts[0].toInt(), parts[1])
+        }, Modifier.fillMaxWidth())
+    val notes = (0..7).joinToString("  ") { MidiPitch.name(state.projectKey.pitch(3, it)) }
+    Text("Bass 預設：$notes", style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
 fun MidiRoutingSettings(
     state: LoopView, looper: LoopController, devices: List<MidiDeviceView>,
     onMessage: (String) -> Unit
 ) {
     var feedback by remember { mutableStateOf("") }
     var editingId by remember { mutableStateOf<Int?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+    var showPresets by remember { mutableStateOf(false) }
+    var followProjectKey by remember { mutableStateOf(true) }
     var deviceKey by remember { mutableStateOf("*") }
     var channel by remember { mutableStateOf("2") }
     var kind by remember { mutableStateOf("note") }
@@ -64,6 +81,8 @@ fun MidiRoutingSettings(
     }
     fun load(route: MidiRoute) {
         editingId = route.id
+        showEditor = true
+        followProjectKey = route.followProjectKey
         deviceKey = route.deviceKey
         channel = (route.channel + 1).toString()
         kind = route.kind
@@ -83,24 +102,65 @@ fun MidiRoutingSettings(
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("主鍵盤只彈奏非 Pad 專用的已選輸入音軌；Pad 可獨立錄製。",
+        if (!showEditor) {
+        Text("MPK Note A：鼓組 · Note B：Bass", style = MaterialTheme.typography.titleMedium)
+        Text("專案調性：${state.projectKey.label} · Bass 預設 " +
+            (0..7).joinToString(" ") { MidiPitch.name(state.projectKey.pitch(3, it)) },
             style = MaterialTheme.typography.bodySmall)
-        Text("Note Bank A：固定八鼓；Note Bank B：Bass 八個音階音。實機確認 CC Toggle 不干擾 Note 發音。",
-            style = MaterialTheme.typography.bodySmall)
+        Button(onClick = {
+            editingId = null; feedback = ""; showEditor = true
+            deviceKey = "*"; channel = "2"; kind = "note"; first = "44"; last = "51"
+            action = "scale"; followProjectKey = true; noteBase = "-1"; octave = 2; key = 0; scaleMode = "major"
+            targetTrack = state.tracks.firstOrNull { it.name.contains("Bass", true) ||
+                it.name.contains("貝斯") || it.category == "貝斯" }?.id ?: state.selectedId
+        }, modifier = Modifier.fillMaxWidth()) { Text("新增路由") }
+        if (feedback.isNotBlank()) Text(feedback, style = MaterialTheme.typography.bodySmall)
+        HorizontalDivider()
+        Text("自訂路由：" + state.midiRoutes.size,
+            style = MaterialTheme.typography.titleMedium)
+        if (state.midiRoutes.isEmpty()) Text("無自訂路由")
+        state.midiRoutes.forEach { route ->
+            val device = if (route.deviceKey == "*") "任何裝置" else
+                devices.firstOrNull { it.key == route.deviceKey }?.name ?: "離線裝置"
+            val name = if (route.action in setOf("slot-volume", "slot-mute", "slot-solo"))
+                "第 ${route.noteBase + 1} 軌"
+                else if (route.trackId == 0) "全域／總控"
+                else state.tracks.firstOrNull { it.id == route.trackId }?.name ?: "已刪除音軌"
+            Text(device + " / Ch " + (route.channel + 1) + " / " +
+                route.kind.uppercase() + " " + route.first + "–" + route.last,
+                style = MaterialTheme.typography.bodySmall)
+            Text("→ " + name + " · " + when (route.action) {
+                "scale" -> if (route.followProjectKey) "跟隨專案 · " + MidiPitch.name(route.scalePitch(0, state.projectKey))
+                    else MidiPitch.name(route.noteBase) + (if (route.scaleMode == "minor") " 小調" else " 大調")
+                "custom" -> "逐鍵指定"
+                "drum-pads" -> "固定 8 Pad 鼓聲功能"
+                "slot-volume" -> "位置音量"
+                "slot-mute" -> "位置靜音"
+                "slot-solo" -> "位置獨奏"
+                "mute-all" -> "全部靜音"
+                "note" -> if (route.noteBase < 0) "原音" else "首音 " + MidiPitch.name(route.noteBase)
+                else -> route.action
+            }, style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { load(route) }, modifier = Modifier.weight(1f)) { Text("編輯") }
+                OutlinedButton(onClick = {
+                    if (editingId == route.id) editingId = null
+                    looper.removeMidiRoute(route.id)
+                }, modifier = Modifier.weight(1f)) { Text("移除") }
+            }
+            HorizontalDivider()
+        }
+        OutlinedButton(onClick = { showPresets = !showPresets }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (showPresets) "收合 MPK 預設" else "MPK 預設與控制設定")
+        }
+        if (showPresets) {
         OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
             feedback = if (looper.applyMpkMiniMk2Preset(deviceKey))
-                "已套用 Note A 八鼓、Note B Bass（預設 C2 大調），既有自訂調性不覆蓋"
-            else "請先建立鼓組音軌；若已有自訂 Note 路由，請自行編輯"
+                "已套用鼓組／Bass 路由"
+            else "無法套用：缺少鼓組或已有衝突路由"
             onMessage(feedback)
         }) { Text("套用 Note A 鼓組 / Note B Bass", maxLines = 1) }
-        Text("CC Bank A（20–27）：硬體 Momentary，每次按下切換 App 狀態；" +
-            "播放、錄製、節拍器與前五軌 Solo。" +
-            " CC Bank B（28–35）：硬體 Toggle，127 開／0 關；" +
-            "第 1–7 軌 Mute 與全部靜音。功能仍可逐條修改。\n" +
-            "Knob K1–K6：前六軌音量，K7：節拍器開關（CC ≥64 開），K8：主音量。",
-            style = MaterialTheme.typography.bodySmall)
-        Text("Knob MIDI CC 起點（連續音量，Keybed/Controls Channel 1）",
-            style = MaterialTheme.typography.labelLarge)
+        Text("旋鈕 CC", style = MaterialTheme.typography.labelLarge)
         MidiChoice(when (knobFirstCc) {
                 2 -> "CC 2–9（目前 MPK Editor 設定，建議）"
                 1 -> "CC 1–8（舊設定）"
@@ -136,7 +196,8 @@ fun MidiRoutingSettings(
                 }
             )
         }
-        HorizontalDivider()
+        }
+        } else {
         Text(if (editingId == null) "新增 MIDI 路由" else "編輯第 " + editingId + " 條路由",
             style = MaterialTheme.typography.titleMedium)
         Text("MIDI 來源", style = MaterialTheme.typography.labelLarge)
@@ -250,9 +311,11 @@ fun MidiRoutingSettings(
                 modifier = Modifier.fillMaxWidth())
         }
         if (action == "scale" || action == "custom") {
-            Text("調性／音域（只影響本條路由）",
-                style = MaterialTheme.typography.labelLarge)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("調性／音域", style = MaterialTheme.typography.labelLarge)
+            if (action == "scale") MidiChoice(if (followProjectKey) "跟隨專案：${state.projectKey.label}" else "自訂調性",
+                listOf("project" to "跟隨專案", "custom" to "自訂調性"),
+                { followProjectKey = it == "project" }, Modifier.fillMaxWidth())
+            if (action != "scale" || !followProjectKey) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MidiChoice("主音 " + MidiPitch.names[key],
                     MidiPitch.names.mapIndexed { i, name -> i.toString() to name },
                     { key = it.toInt() }, Modifier.weight(1f))
@@ -262,7 +325,8 @@ fun MidiRoutingSettings(
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("首音 " + MidiPitch.names[key] + octave,
+                Text("首音 " + (if (action == "scale" && followProjectKey)
+                    MidiPitch.name(state.projectKey.pitch(octave + 1, 0)) else MidiPitch.names[key] + octave),
                     modifier = Modifier.weight(1f))
                 OutlinedButton(onClick = { octave = (octave - 1).coerceAtLeast(0) }) {
                     Text("−")
@@ -311,7 +375,7 @@ fun MidiRoutingSettings(
                 val base = (octave + 1) * 12 + key
                 val preview = (start..end.coerceAtMost(start + 7)).mapIndexed { i, input ->
                     val pitch = when (action) {
-                        "scale" -> MidiPitch.scale(base, i, scaleMode)
+                        "scale" -> if (followProjectKey) state.projectKey.pitch(octave + 1, i) else MidiPitch.scale(base, i, scaleMode)
                         "drum-pads" -> DrumPads.gmNotes.getOrNull(i) ?: -1
                         "custom" -> custom.getOrNull(i)?.toIntOrNull() ?: -1
                         else -> (noteBase.toIntOrNull() ?: -1).let { if (it < 0) input else it + i }
@@ -331,61 +395,21 @@ fun MidiRoutingSettings(
             val customMap = if (action == "custom") custom.map { it.toIntOrNull() ?: -2 }
                 else emptyList()
             val ok = looper.putMidiRoute(editingId, deviceKey, ch, kind, start, end,
-                targetTrack, action, pitch, scaleMode, customMap, ccMode)
+                targetTrack, action, pitch, scaleMode, customMap, ccMode, followProjectKey)
             feedback = if (ok) "路由已儲存至專案" else
                 "無效路由：請確認 Ch、編號、音高與目標音軌。"
-            if (ok) editingId = null
+            if (ok) { editingId = null; showEditor = false }
             onMessage(feedback)
         }, modifier = Modifier.fillMaxWidth()) {
             Text(if (editingId == null) "新增路由" else "儲存修改")
         }
-        if (editingId != null) {
-            OutlinedButton(onClick = { editingId = null; feedback = "" },
+        run {
+            OutlinedButton(onClick = { editingId = null; feedback = ""; showEditor = false },
                 modifier = Modifier.fillMaxWidth()) { Text("取消編輯") }
         }
         if (feedback.isNotBlank()) Text(feedback, style = MaterialTheme.typography.bodySmall)
-        Text("CC Bank A 硬體 Momentary → 軟體切換，CC Bank B 硬體 Toggle → 依 127／0 設定開關。" +
-            "Note A/B 不做額外按鍵鎖定。搖桿 Y AXIS 的「CC 2」代表雙 CC 模式，" +
-            "向上送 CC1、向下送 CC11。搖桿回中送出 0、向下到底送 127，" +
-            "系統會反向映射為標準 CC11：回中 127（正常音量）、向下 0（完全衰減）。" +
-            "CC11 的表情變化可錄進循環；CC7 音軌音量是混音設定，不錄進音符事件。" +
-            "自訂 CC11 路由優先於此預設。",
-            style = MaterialTheme.typography.bodySmall)
-        HorizontalDivider()
-        Text("已儲存的 MIDI 路由：" + state.midiRoutes.size,
-            style = MaterialTheme.typography.titleMedium)
-        if (state.midiRoutes.isEmpty()) Text("目前沒有固定路由。")
-        state.midiRoutes.forEach { route ->
-            val device = if (route.deviceKey == "*") "任何裝置" else
-                devices.firstOrNull { it.key == route.deviceKey }?.name ?: "離線裝置"
-            val name = if (route.action in setOf("slot-volume", "slot-mute", "slot-solo"))
-                "第 ${route.noteBase + 1} 軌"
-                else if (route.trackId == 0) "全域／總控"
-                else state.tracks.firstOrNull { it.id == route.trackId }?.name ?: "已刪除音軌"
-            Text(device + " / Ch " + (route.channel + 1) + " / " +
-                route.kind.uppercase() + " " + route.first + "–" + route.last,
-                style = MaterialTheme.typography.bodySmall)
-            Text("→ " + name + " · " + when (route.action) {
-                "scale" -> MidiPitch.name(route.noteBase) +
-                    if (route.scaleMode == "minor") " 自然小調" else " 大調"
-                "custom" -> "逐鍵指定"
-                "drum-pads" -> "固定 8 Pad 鼓聲功能"
-                "slot-volume" -> "位置音量"
-                "slot-mute" -> "位置靜音"
-                "slot-solo" -> "位置獨奏"
-                "mute-all" -> "全部靜音"
-                "note" -> if (route.noteBase < 0) "原音" else "首音 " + MidiPitch.name(route.noteBase)
-                else -> route.action
-            }, style = MaterialTheme.typography.bodySmall)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { load(route) }, modifier = Modifier.weight(1f)) { Text("編輯") }
-                OutlinedButton(onClick = {
-                    if (editingId == route.id) editingId = null
-                    looper.removeMidiRoute(route.id)
-                }, modifier = Modifier.weight(1f)) { Text("移除") }
-            }
-            HorizontalDivider()
         }
+
     }
 }
 

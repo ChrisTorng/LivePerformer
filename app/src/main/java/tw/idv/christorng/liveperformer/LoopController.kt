@@ -58,7 +58,8 @@ data class LoopView(
     val audioError: String? = null,
     val inputPeak: Float = 0f,
     val inputRoute: String = "",
-    val inputTimestampReliable: Boolean = false
+    val inputTimestampReliable: Boolean = false,
+    val projectKey: ProjectKey = ProjectKey()
 )
 
 /**
@@ -207,6 +208,14 @@ class LoopController(context: Context) {
                 android.content.pm.PackageManager.PERMISSION_GRANTED
     private val tracks = mutableListOf<Track>()
     private val midiRoutes = mutableListOf<MidiRoute>()
+    private var projectKey = ProjectKey()
+    private val routedHeldNotes = mutableMapOf<String, MutableList<Pair<Int, Int>>>()
+
+    @Synchronized fun setProjectKey(tonic: Int, mode: String) {
+        require(tonic in -1..11 && mode in MidiPitch.modes)
+        val next = ProjectKey(tonic, mode)
+        if (projectKey != next) { projectKey = next; changed() }
+    }
     private val inputTargetIds = linkedSetOf<Int>()
     private val takeHasNotesByTrack = mutableSetOf<Int>()
     /** Continuous CC11 curves are staged separately, so expression-only takes
@@ -277,6 +286,7 @@ class LoopController(context: Context) {
     private fun installDemo() {
         midiRoutes.clear()
         nextMidiRouteId = 1
+        projectKey = ProjectKey()
         bpm = 120
         bars = 2
         beatsPerBar = 4
@@ -352,6 +362,7 @@ class LoopController(context: Context) {
         keyVelocities.clear()
         NativeEngine.midi(NativeEngine.ALL_SOUNDS_OFF, 0, 0, 0)
         liveInputOwners.clear()
+        routedHeldNotes.clear()
         physicalKeybed.clear()
         bpm = 120
         bars = 2
@@ -369,6 +380,7 @@ class LoopController(context: Context) {
         tracks.clear()
         midiRoutes.clear()
         nextMidiRouteId = 1
+        projectKey = ProjectKey()
         clockSender?.invoke(0xfc)
         if (withTemplateTracks) {
             tracks += Track(1, 9, "鼓組", 128, 0, category = "鼓組")
@@ -404,6 +416,7 @@ class LoopController(context: Context) {
         countInActive = false
         NativeEngine.midi(NativeEngine.ALL_SOUNDS_OFF, 0, 0, 0)
         liveInputOwners.clear()
+        routedHeldNotes.clear()
         physicalKeybed.clear()
         absoluteTick = 0.0
         lastScheduled = -0.01
@@ -435,6 +448,9 @@ class LoopController(context: Context) {
         val newTracks = mutableListOf<Track>()
         val occupied = mutableSetOf<Int>()
         val importedRoutes = decodeMidiRoutes(root.optJSONArray("midiRoutes") ?: JSONArray())
+        val storedKey = root.optInt("projectTonic", -1)
+        val storedMode = root.optString("projectScaleMode", "major")
+        require(storedKey in -1..11 && storedMode in MidiPitch.modes) { "專案調性無效" }
         val saved = root.getJSONArray("tracks")
         require(saved.length() in 0..24) { "樂器軌數量不正確" }
         for (i in 0 until saved.length()) {
@@ -496,6 +512,7 @@ class LoopController(context: Context) {
             keysDown.clear()
             keyVelocities.clear()
             liveInputOwners.clear()
+        routedHeldNotes.clear()
             physicalKeybed.clear()
             absoluteTick = 0.0
             lastScheduled = -0.01
@@ -518,6 +535,19 @@ class LoopController(context: Context) {
         midiRoutes.clear()
         midiRoutes.addAll(importedRoutes.filter { it.trackId == 0 ||
             tracks.any { track -> track.id == it.trackId } })
+        projectKey = ProjectKey(storedKey, storedMode)
+        if (!root.has("projectTonic")) {
+            val bassIds = tracks.filter { it.name.contains("Bass", true) ||
+                it.name.contains("貝斯") || it.category == "貝斯" }.map { it.id }.toSet()
+            val legacy = midiRoutes.filter { it.trackId in bassIds && it.action == "scale" &&
+                it.kind == "note" && it.channel == 1 && it.last - it.first == 7 && it.noteBase >= 0 }
+            val keys = legacy.map { ProjectKey(it.noteBase % 12, it.scaleMode) }.distinct()
+            if (keys.size == 1) {
+                projectKey = keys.single().let { if (it == ProjectKey(0, "major")) ProjectKey() else it }
+                for (i in midiRoutes.indices) if (midiRoutes[i] in legacy)
+                    midiRoutes[i] = midiRoutes[i].copy(followProjectKey = true)
+            }
+        }
         nextMidiRouteId = (midiRoutes.maxOfOrNull { it.id } ?: 0) + 1
         if (tracks.none { it.id == selectedId }) selectedId = tracks.firstOrNull()?.id ?: 0
         inputTargetIds.clear()
@@ -579,7 +609,7 @@ class LoopController(context: Context) {
             importedRoutes += MidiRoute(item.optInt("id", index + 1),
                 item.optString("deviceKey", "*"), ch, kind, first, last,
                 trackId, action, item.optInt("noteBase", -1).coerceIn(-1, 127),
-                scaleMode, map, ccMode)
+                scaleMode, map, ccMode, item.optBoolean("followProjectKey", false))
         }
         return importedRoutes
     }
@@ -629,6 +659,7 @@ class LoopController(context: Context) {
     private fun serialize(settingsOnly: Boolean, fileFormat: Boolean): JSONObject {
         val root = JSONObject()
             .put("bpm", bpm).put("bars", bars)
+            .put("projectTonic", projectKey.tonic).put("projectScaleMode", projectKey.mode)
             .put("beatsPerBar", beatsPerBar).put("beatUnit", beatUnit)
             .put("quantizeDivision", quantizeDivision)
             .put("metronome", metronome).put("metronomeVolume", metronomeVolume)
@@ -646,7 +677,8 @@ class LoopController(context: Context) {
                 .put("first", r.first).put("last", r.last)
                 .put("trackId", r.trackId).put("action", r.action)
                 .put("noteBase", r.noteBase).put("scaleMode", r.scaleMode)
-                .put("noteMap", JSONArray(r.noteMap)).put("ccMode", r.ccMode))
+                .put("noteMap", JSONArray(r.noteMap)).put("ccMode", r.ccMode)
+                .put("followProjectKey", r.followProjectKey))
         }
         root.put("midiRoutes", routes)
         val saved = JSONArray()
@@ -743,7 +775,7 @@ class LoopController(context: Context) {
                     if (it.id in audioTargets) 1f else (it.pcm.size.toFloat() / loopSamples().coerceAtLeast(1)))
             }, midiRoutes.toList(), countInEnabled, countInBars, countLeft,
             tapTracker.tapCount, audioError, audioCapture?.peak ?: 0f,
-            audioCapture?.routedName.orEmpty(), audioCapture?.timestampReliable ?: false)
+            audioCapture?.routedName.orEmpty(), audioCapture?.timestampReliable ?: false, projectKey)
     }
 
     private fun publish() {
@@ -1059,6 +1091,7 @@ class LoopController(context: Context) {
                 NativeEngine.midi(NativeEngine.CONTROLLER, it.channel, 11, 127)
             }
             liveInputOwners.clear()
+        routedHeldNotes.clear()
             physicalKeybed.clear()
             keysDown.clear()
             keyVelocities.clear()
@@ -1186,6 +1219,7 @@ class LoopController(context: Context) {
         keyVelocities.remove(track.channel)
         track.heldVelocities.clear()
         track.activityLevel = 0f
+        routedHeldNotes.values.forEach { owners -> owners.removeAll { it.first == id } }
         val iterator = liveInputOwners.iterator()
         while (iterator.hasNext()) {
             val owner = iterator.next()
@@ -1311,6 +1345,16 @@ class LoopController(context: Context) {
     /** Physical source channel is independent from the synth's assigned track channel. */
     @Synchronized fun onExternalMidi(event: MidiEvent) {
         if (physicalKeybed.accept(event)) publish()
+        val noteSource = if (event.kind in setOf(0x80, 0x90))
+            "${event.deviceKey}:${event.deviceId}:${event.port}:${event.channel}:${event.data1}" else null
+        val down = event.kind == 0x90 && event.data2 > 0
+        if (noteSource != null) {
+            val previous = routedHeldNotes.remove(noteSource)
+            previous?.forEach { (id, pitch) -> tracks.firstOrNull { it.id == id }?.let {
+                dispatchToTrack(it, NativeEngine.NOTE_OFF, pitch, 0)
+            } }
+            if (!down && previous != null) return
+        }
         val configured = midiRoutes.filter { it.matches(event) }
         val routes = if (configured.isNotEmpty()) configured
             else defaultMpkCcRoute(event)?.let { listOf(it) } ?: emptyList()
@@ -1329,7 +1373,7 @@ class LoopController(context: Context) {
                 val track = tracks.firstOrNull { it.id == route.trackId }
                 when (route.action) {
                     "note", "scale", "custom", "drum-pads" -> if (track != null) {
-                        val result = route.noteFor(event) ?: continue
+                        val result = route.noteFor(event, projectKey) ?: continue
                         // Treat the historical MPK 36..43 raw route as fixed drum pads.
                         val legacyMpk = isDrumTrack(track) && route.action == "note" &&
                             route.kind == "note" && route.noteBase == -1 &&
@@ -1338,6 +1382,8 @@ class LoopController(context: Context) {
                         val canonical = if (legacyMpk)
                             DrumPads.canonicalForPad(event.data1) ?: result.first
                             else result.first
+                        if (down && noteSource != null)
+                            routedHeldNotes.getOrPut(noteSource) { mutableListOf() }.add(track.id to canonical)
                         dispatchToTrack(track, if (result.second > 0)
                             NativeEngine.NOTE_ON else NativeEngine.NOTE_OFF,
                             canonical, result.second)
@@ -1404,9 +1450,11 @@ class LoopController(context: Context) {
             }
             if (bass != null) {
                 val velocity = if (event.kind == 0x90) event.data2 else 0
+                val pitch = projectKey.pitch(3, event.data1 - 44)
+                if (down && noteSource != null)
+                    routedHeldNotes.getOrPut(noteSource) { mutableListOf() }.add(bass.id to pitch)
                 dispatchToTrack(bass, if (velocity > 0) NativeEngine.NOTE_ON
-                    else NativeEngine.NOTE_OFF,
-                    MidiPitch.scale(36, event.data1 - 44, "major"), velocity)
+                    else NativeEngine.NOTE_OFF, pitch, velocity)
                 return
             }
         }
@@ -1458,7 +1506,7 @@ class LoopController(context: Context) {
         id: Int?, deviceKey: String, channel: Int, kind: String, first: Int, last: Int,
         trackId: Int, action: String, noteBase: Int = -1,
         scaleMode: String = "major", noteMap: List<Int> = emptyList(),
-        ccMode: String = "legacy"
+        ccMode: String = "legacy", followProjectKey: Boolean = false
     ): Boolean {
         if ((id == null && midiRoutes.size >= 48) || (id != null && midiRoutes.none { it.id == id }) ||
             deviceKey.length > 256 || channel !in -1..15 ||
@@ -1485,7 +1533,7 @@ class LoopController(context: Context) {
             return false
         val candidate = MidiRoute(id ?: nextMidiRouteId++, deviceKey, channel, kind,
             first, last, trackId, action, noteBase, scaleMode,
-            if (action == "custom") noteMap.toList() else emptyList(), ccMode)
+            if (action == "custom") noteMap.toList() else emptyList(), ccMode, followProjectKey && action == "scale")
         val oldIndex = midiRoutes.indexOfFirst { it.id == id }
         if (oldIndex < 0) midiRoutes += candidate else midiRoutes[oldIndex] = candidate
         changed()
@@ -1539,14 +1587,14 @@ class LoopController(context: Context) {
             }
             if (existingBass == null) {
                 if (!putMidiRoute(null, deviceKey, 1, "note", 44, 51,
-                        bass.id, "scale", 36, "major")) return false
+                        bass.id, "scale", 36, "major", followProjectKey = true)) return false
             } else if (existingBass.first == 44 && existingBass.last == 51 &&
                 existingBass.trackId == bass.id && existingBass.action == "note" &&
                 existingBass.noteBase == -1) {
                 // Migrate only the unmodified old passthrough default.
                 if (!putMidiRoute(existingBass.id, existingBass.deviceKey,
                         existingBass.channel, "note", 44, 51, bass.id,
-                        "scale", 36, "major")) return false
+                        "scale", 36, "major", followProjectKey = true)) return false
             }
             // Existing custom key, scale or individual note map is preserved.
         }
