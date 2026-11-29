@@ -290,3 +290,16 @@ assert 'addAudioTrack' in looper and 'setAudioClip' in native_kt
 assert 'AudioLoopCapture' in looper and 'mixAudio(output, frames, sampleRate)' in cpp
 assert 'track.waveform' in panel and 'recordPermission' in activity
 print('PASS: audio tracks, microphone permission, waveform and native mixer wiring')
+
+# Live and loop voices must have distinct internal channels; mute/solo cannot release live input.
+assert 'constexpr int SynthChannels = 32' in cpp
+assert '"synth.midi-channels", SynthChannels' in cpp and 'channel & 15' not in cpp
+assert 'val playbackChannel get() = channel + 16' in looper
+assert 'sendToSynth(track, e.type, e.note, e.velocity, playback = true)' in looper
+live = looper.split('private fun dispatchToTrack(',1)[1].split('private fun defaultMpkCcRoute(',1)[0]
+assert 'sendToSynth(track, type, a, b)' in live and 'track.muted' not in live and 'track.solo' not in live
+mute = looper.split('private fun silenceInaudibleTracks()',1)[1].split('fun removeTrack(',1)[0]
+assert 'silencePlayback(track)' in mute and 'releaseLiveTrack' not in mute
+volume = looper.split('fun setTrackVolume(',1)[1].split('fun setKeyboardBase(',1)[0]
+assert 't.channel, 7, next' in volume and 't.playbackChannel, 7, next' in volume
+print('PASS: live input, capture and recorded playback have independent mute/solo routing')
