@@ -6,6 +6,8 @@ import kotlin.math.roundToInt
 class TapTempoTracker {
     private val taps = ArrayList<Long>(4)
     val tapCount: Int get() = taps.size
+    val meanIntervalMillis: Double get() = if (taps.size < 2) 0.0 else
+        (taps.last() - taps.first()).toDouble() / (taps.size - 1)
     fun reset() = taps.clear()
 
     fun tap(elapsedMillis: Long): Int? {

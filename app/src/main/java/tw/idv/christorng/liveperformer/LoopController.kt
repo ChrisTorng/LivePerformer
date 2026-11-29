@@ -148,7 +148,7 @@ class LoopController(context: Context) {
         NativeEngine.setMonitorGain(if (monitorEnabled) monitorGain else 0f)
     }
     @Synchronized fun pauseInputForCalibration(): Boolean {
-        if (playing || armedTrack != null || recordingTrack != null || audioTargets.isNotEmpty()) return false
+        if (playing || recordArmed || recordActive || audioTargets.isNotEmpty()) return false
         calibratingInput = true
         cancelAudio()
         publish()
@@ -205,7 +205,7 @@ class LoopController(context: Context) {
         } else NativeEngine.setAudioClock(0, 0)
     }
     @Synchronized fun audioPermissionNeeded(): Boolean =
-        recordingTrack == null && armedTrack == null &&
+        !recordActive && !recordArmed &&
             tracks.any { it.isAudio && it.id in inputTargetIds } &&
             appContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) !=
                 android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -267,9 +267,10 @@ class LoopController(context: Context) {
     private var absoluteTick = 0.0
     private var lastScheduled = -0.01
     private var clockNs = System.nanoTime()
-    private var armedTrack: Int? = null
+    private var recordArmed = false
     private var armedAt = 0.0
-    private var recordingTrack: Int? = null
+    private var recordActive = false
+    private var midiRecordSession = false
     private var recordStart = 0.0
     private val heldRecordingNotes = mutableSetOf<Int>()
     private val preRollEvents = mutableListOf<Captured>()
@@ -353,8 +354,9 @@ class LoopController(context: Context) {
     @Synchronized fun newProject(withTemplateTracks: Boolean) {
         cancelAudio()
         playing = false
-        armedTrack = null
-        recordingTrack = null
+        recordArmed = false
+        recordActive = false
+        midiRecordSession = false
         preRollEvents.clear()
         heldRecordingNotes.clear()
         takeHasNotes = false
@@ -363,6 +365,8 @@ class LoopController(context: Context) {
         heldRecordingNotesByTrack.clear()
         recordingTargets = emptySet()
         armedTargets = emptySet()
+        tapStartNs = 0L
+        tapTracker.reset()
         keysDown.clear()
         keyVelocities.clear()
         NativeEngine.midi(NativeEngine.ALL_SOUNDS_OFF, 0, 0, 0)
@@ -406,8 +410,9 @@ class LoopController(context: Context) {
     @Synchronized fun loadDemo() {
         cancelAudio()
         playing = false
-        armedTrack = null
-        recordingTrack = null
+        recordArmed = false
+        recordActive = false
+        midiRecordSession = false
         heldRecordingNotes.clear()
         preRollEvents.clear()
         takeHasNotes = false
@@ -505,8 +510,9 @@ class LoopController(context: Context) {
             playing = false
             clockSender?.invoke(0xfc)
             NativeEngine.midi(NativeEngine.ALL_SOUNDS_OFF, 0, 0, 0)
-            armedTrack = null
-            recordingTrack = null
+            recordArmed = false
+            recordActive = false
+            midiRecordSession = false
             countInActive = false
             preRollEvents.clear()
             heldRecordingNotes.clear()
@@ -515,6 +521,8 @@ class LoopController(context: Context) {
             pendingExpressionByTrack.clear()
             armedTargets = emptySet()
             recordingTargets = emptySet()
+            tapStartNs = 0L
+            tapTracker.reset()
             takeHasNotes = false
             keysDown.clear()
             keyVelocities.clear()
@@ -765,8 +773,8 @@ class LoopController(context: Context) {
                 inputVelocities[pitch] = maxOf(inputVelocities[pitch] ?: 0, velocity)
             }
         }
-        return LoopView(bpm, bars, beatsPerBar, beatUnit, quantizeDivision, metronome, metronomeVolume, playing, armedTrack != null,
-            recordingTrack != null, selectedId, inputTargetIds.toSet(),
+        return LoopView(bpm, bars, beatsPerBar, beatUnit, quantizeDivision, metronome, metronomeVolume, playing, recordArmed,
+            recordActive, selectedId, inputTargetIds.toSet(),
             at / LoopMath.barTicks(beatsPerBar, beatUnit) + 1,
             (at / LoopMath.beatTicks(beatUnit)) % beatsPerBar + 1, at.toFloat() / length,
             inputVelocities.keys, inputVelocities,
@@ -784,8 +792,8 @@ class LoopController(context: Context) {
             tapTracker.tapCount, audioError, audioCapture?.peak ?: 0f,
             audioCapture?.routedName.orEmpty(), audioCapture?.timestampReliable ?: false, projectKey,
             when {
-                recordingTrack != null -> selectedMidiInputs() + audioTargets
-                armedTrack != null -> armedTargets
+                recordActive -> selectedMidiInputs() + audioTargets
+                recordArmed -> armedTargets
                 else -> emptySet()
             }, tapStartNs != 0L, audioTargets.isNotEmpty())
     }
@@ -803,6 +811,8 @@ class LoopController(context: Context) {
     }
 
     private fun advance(now: Long) {
+        if (tapStartNs != 0L && now >= tapStartNs && recordArmed && !playing)
+            startRecordingFromTap(tapStartNs)
         if (playing) {
             val delta = (now - clockNs).coerceAtLeast(0)
             val increment = delta.toDouble() * bpm * LoopMath.PPQ / 60_000_000_000.0
@@ -881,9 +891,9 @@ class LoopController(context: Context) {
     private fun stopRecord(at: Double) {
         tapStartNs = 0L
         tapTracker.reset()
-        if (recordingTrack != null || audioTargets.isNotEmpty()) {
+        if (recordActive || audioTargets.isNotEmpty()) {
             if (audioTargets.isNotEmpty()) finishAudio()
-            if (recordingTrack != null) finishRecordingPass(at)
+            if (recordActive) finishRecordingPass(at)
         } else {
             audioCapture?.discardTake()
             if (!inputEnabled && !monitorEnabled) cancelAudio()
@@ -893,8 +903,9 @@ class LoopController(context: Context) {
         takeHasNotesByTrack.clear()
         pendingExpressionByTrack.clear()
         preRollEvents.clear()
-        recordingTrack = null
-        armedTrack = null
+        recordActive = false
+        midiRecordSession = false
+        recordArmed = false
         armedTargets = emptySet()
         recordingTargets = emptySet()
         tapStartNs = 0L
@@ -932,8 +943,7 @@ class LoopController(context: Context) {
             NativeEngine.NOTE_OFF else type
         val held = heldRecordingNotesByTrack.getOrPut(track.id) { mutableSetOf() }
         if (normalizedType == NativeEngine.NOTE_OFF && note !in held) return
-        val tick = LoopMath.quantize(position - recordStart, quantizeDivision, length,
-            wrap = normalizedType == NativeEngine.NOTE_ON)
+        val tick = LoopMath.quantize(position - recordStart, quantizeDivision, length)
         val safeTick = if (normalizedType == NativeEngine.NOTE_OFF) {
             val prior = track.events.lastOrNull {
                 it.type == NativeEngine.NOTE_ON && it.note == note
@@ -980,9 +990,10 @@ class LoopController(context: Context) {
     private fun updateRecording() {
         // Waiting for PLAY or the fourth TAP must never become recording while stopped.
         if (!playing || countInActive) return
-        if (armedTrack != null && absoluteTick >= armedAt) {
-            recordingTrack = armedTrack
+        if (recordArmed && absoluteTick >= armedAt) {
+            recordActive = true
             recordingTargets = armedTargets
+            midiRecordSession = recordingTargets.any { id -> tracks.any { it.id == id && !it.isAudio } }
             armedTargets = emptySet()
             recordStart = armedAt
             audioTargets = if (audioCapture != null) tracks.filter { it.isAudio && it.id in recordingTargets }.map { it.id }.toSet() else emptySet()
@@ -991,7 +1002,7 @@ class LoopController(context: Context) {
                 takeCompensationMs = compensationMs
                 audioCapture?.begin(clockNs - elapsed + (takeCompensationMs * 1_000_000).toLong(), loopSamples())
             }
-            armedTrack = null
+            recordArmed = false
             heldRecordingNotesByTrack.clear()
             takeHasNotesByTrack.clear()
             pendingExpressionByTrack.clear()
@@ -1005,29 +1016,24 @@ class LoopController(context: Context) {
         }
         // Finalize at every boundary but stay in Record. The next pass only
         // replaces existing content when its first new NoteOn arrives.
-        if (recordingTrack != null) {
+        if (recordActive) {
             val length = LoopMath.loopTicks(bars, beatsPerBar, beatUnit)
             while (absoluteTick >= recordStart + length) {
                 if (audioTargets.isNotEmpty() && audioFinalizeNs == 0L)
                     audioFinalizeNs = clockNs + ((takeCompensationMs.coerceAtLeast(0f) + 80f) * 1_000_000).toLong()
                 finishRecordingPass(recordStart + length - 1)
                 recordStart += length
-                val wasMidi = recordingTargets.any { id -> tracks.any { it.id == id && !it.isAudio } }
                 recordingTargets = selectedMidiInputs()
                 // A MIDI session remains active while changing destinations, even if
                 // no MIDI input is selected momentarily. Audio-only capture ends after its pass.
-                recordingTrack = recordingTargets.firstOrNull() ?: if (wasMidi) recordingTrack else null
-                if (recordingTrack == null) break
+                recordActive = midiRecordSession
+                if (!recordActive) break
             }
         }
     }
 
     @Synchronized private fun tick() {
         val now = System.nanoTime()
-        if (tapStartNs != 0L && now >= tapStartNs) {
-            tapStartNs = 0L
-            if (armedTrack != null && !playing) startRecordingFromTap()
-        }
         if (tapStartNs == 0L && tapTracker.tapCount > 0 && now - lastTapNs > 2_000_000_000L) tapTracker.reset()
         advance(now)
         updateRecording()
@@ -1036,8 +1042,8 @@ class LoopController(context: Context) {
             cancelAudio()
             armedTargets = armedTargets.filterTo(linkedSetOf()) { id -> tracks.any { it.id == id && !it.isAudio } }
             recordingTargets = recordingTargets.filterTo(linkedSetOf()) { id -> tracks.any { it.id == id && !it.isAudio } }
-            armedTrack = armedTargets.firstOrNull()
-            recordingTrack = recordingTargets.firstOrNull()
+            recordArmed = recordArmed && armedTargets.isNotEmpty()
+            recordActive = recordActive && midiRecordSession
         }
         if (audioFinalizeNs != 0L && now >= audioFinalizeNs) finishAudio()
         if (!calibratingInput && audioCapture == null && audioError == null && (inputEnabled || monitorEnabled)) ensureAudioInput()
@@ -1106,7 +1112,7 @@ class LoopController(context: Context) {
         val now = System.nanoTime()
         advance(now)
         if (playing) {
-            if (recordingTrack != null || armedTrack != null || audioTargets.isNotEmpty()) stopRecord(absoluteTick)
+            if (recordActive || recordArmed || audioTargets.isNotEmpty()) stopRecord(absoluteTick)
             playing = false
             countInActive = false
             NativeEngine.midi(NativeEngine.ALL_SOUNDS_OFF, 0, 0, 0)
@@ -1122,7 +1128,7 @@ class LoopController(context: Context) {
             resetActivity()
         } else {
             playing = true
-            countInActive = armedTrack != null && countInEnabled
+            countInActive = recordArmed && countInEnabled
             countInProgress = 0.0
             lastCountInScheduled = -0.01
             if (!countInActive) clockSender?.invoke(0xfa)
@@ -1145,10 +1151,10 @@ class LoopController(context: Context) {
     /** Arm is non-destructive and does not start transport by itself. */
     @Synchronized fun recordPause() {
         if (calibratingInput) return
-        if (armedTrack == null && recordingTrack == null &&
+        if (!recordArmed && !recordActive &&
             tracks.none { it.id in inputTargetIds }) return
         advance(System.nanoTime())
-        if (recordingTrack != null || armedTrack != null) {
+        if (recordActive || recordArmed) {
             stopRecord(absoluteTick)
             changed()
             return
@@ -1169,7 +1175,7 @@ class LoopController(context: Context) {
         armedAt = if (playing) LoopMath.nextBoundary(absoluteTick,
             LoopMath.loopTicks(bars, beatsPerBar, beatUnit)) else 0.0
         armedTargets = inputTargetIds.filterTo(linkedSetOf()) { id -> tracks.any { it.id == id } }
-        armedTrack = armedTargets.firstOrNull()
+        recordArmed = armedTargets.isNotEmpty()
         if (playing) updateRecording()
         publish()
     }
@@ -1262,18 +1268,19 @@ class LoopController(context: Context) {
     private fun syncRecordingInputs(previous: Set<Int>) {
         advance(System.nanoTime())
         val selected = selectedMidiInputs()
-        if (armedTrack != null) {
+        if (recordArmed) {
             armedTargets = armedTargets.filter { id -> tracks.any { it.id == id && it.isAudio } }.toSet() + selected
             preRollEvents.removeAll { it.trackId !in armedTargets }
             // Keep the armed session if inputs are temporarily empty.
         }
-        if (recordingTrack != null) {
+        if (recordActive) {
             (previous - selected).forEach { id ->
                 val track = tracks.firstOrNull { it.id == id && !it.isAudio } ?: return@forEach
                 heldRecordingNotesByTrack[id]?.toList()?.forEach { note ->
                     capture(track, NativeEngine.NOTE_OFF, note, 0, absoluteTick)
                 }
             }
+            if (selected.isNotEmpty()) midiRecordSession = true
             recordingTargets = recordingTargets + selected
         }
     }
@@ -1333,15 +1340,20 @@ class LoopController(context: Context) {
             setTrackVolume(track.id, b)
             return
         }
-        advance(System.nanoTime())
+        val eventNs = System.nanoTime()
+        advance(eventNs)
         updateRecording()
         if (type == NativeEngine.NOTE_ON || type == NativeEngine.NOTE_OFF ||
             (type == NativeEngine.CONTROLLER && a == 11)) {
             val note = a.coerceIn(0, 127)
             val velocity = b.coerceIn(0, 127)
-            if (recordingTrack != null && track.id in inputTargetIds) {
+            if (recordActive && track.id in inputTargetIds) {
                 recordingTargets = recordingTargets + track.id
                 capture(track, type, note, velocity, absoluteTick)
+            } else if (tapStartNs != 0L && track.id in armedTargets) {
+                val position = (eventNs - tapStartNs) * bpm * LoopMath.PPQ / 60_000_000_000.0
+                if (position >= -LoopMath.preRollTicks(quantizeDivision) && position < 0.0)
+                    preRollEvents += Captured(track.id, position, type, note, velocity)
             } else if (countInActive && track.id in armedTargets &&
                 LoopMath.isCountInPreRoll(countInProgress,
                     countInBars * LoopMath.barTicks(beatsPerBar, beatUnit), quantizeDivision)) {
@@ -1486,8 +1498,8 @@ class LoopController(context: Context) {
                         if (target != playing) playStop()
                     }
                     "record-toggle" -> route.targetState(event,
-                        recordingTrack != null || armedTrack != null)?.let { target ->
-                        if (target != (recordingTrack != null || armedTrack != null)) recordPause()
+                        recordActive || recordArmed)?.let { target ->
+                        if (target != (recordActive || recordArmed)) recordPause()
                     }
                     "tap-tempo", "tap-record" -> if (event.kind == 0xb0 && event.data2 >= 64)
                         tapTempo()
@@ -1745,9 +1757,8 @@ class LoopController(context: Context) {
     /** Four taps set tempo; a stopped armed session starts on the next predicted beat. */
     @Synchronized fun tapTempo(nowMillis: Long = android.os.SystemClock.elapsedRealtime()): Int? {
         val nowNs = System.nanoTime()
-        if (tapStartNs != 0L && armedTrack != null && !playing) {
-            tapStartNs = 0L
-            startRecordingFromTap()
+        if (tapStartNs != 0L && recordArmed && !playing) {
+            advance(nowNs)
             publish()
             return bpm
         }
@@ -1759,22 +1770,23 @@ class LoopController(context: Context) {
         val result = tapTracker.tap(nowMillis)
         if (result != null) {
             setBpm(result)
-            if (tapTracker.tapCount == 4 && armedTrack != null && !playing)
-                tapStartNs = nowNs + (60_000_000_000L / bpm)
+            if (tapTracker.tapCount == 4 && recordArmed && !playing)
+                tapStartNs = nowNs + (tapTracker.meanIntervalMillis * 1_000_000.0).toLong()
         }
         publish()
         return result
     }
 
-    private fun startRecordingFromTap() {
-        if (armedTrack == null) return
+    private fun startRecordingFromTap(startNs: Long) {
+        if (!recordArmed) return
         tapStartNs = 0L
         tapTracker.reset()
         absoluteTick = 0.0
-        // Preserve tick-zero notes of existing tracks while avoiding duplicate click.
+        // The fifth beat is tick zero. Use its scheduled timestamp, not the
+        // scheduler wake-up time, so the first input shares exactly this origin.
         lastScheduled = -0.01
         skipInitialTapClick = false
-        clockNs = System.nanoTime()
+        clockNs = startNs
         playing = true
         countInActive = false
         countInProgress = 0.0
@@ -1825,7 +1837,7 @@ class LoopController(context: Context) {
     @Synchronized fun setStructure(newBars: Int, numerator: Int, denominator: Int) {
         require((numerator to denominator) in setOf(2 to 4, 3 to 4, 4 to 4, 6 to 8))
         if (newBars == bars && beatsPerBar == numerator && beatUnit == denominator) return
-        if (recordingTrack != null || armedTrack != null) stopRecord(absoluteTick)
+        if (recordActive || recordArmed) stopRecord(absoluteTick)
         countInActive = false
         bars = newBars.coerceIn(1, 8)
         beatsPerBar = numerator
@@ -2111,7 +2123,7 @@ class LoopController(context: Context) {
     }
 
     @Synchronized fun close() {
-        if (recordingTrack != null || armedTrack != null) stopRecord(absoluteTick)
+        if (recordActive || recordArmed) stopRecord(absoluteTick)
         cancelAudio()
         NativeEngine.setAudioClock(0, 0)
         for (slot in 0 until 8) NativeEngine.setAudioClip(slot, ShortArray(0))

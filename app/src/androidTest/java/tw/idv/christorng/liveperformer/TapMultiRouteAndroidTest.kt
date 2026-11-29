@@ -23,7 +23,7 @@ class TapMultiRouteAndroidTest {
             assertEquals(120, loop.state.value.bpm)
             assertTrue(loop.state.value.tapStartPending)
             assertFalse(loop.state.value.recording)
-            loop.tapTempo(3_000L)
+            Thread.sleep(540)
             assertTrue(loop.state.value.recording)
             assertEquals(0, loop.state.value.countInBeatsLeft)
             loop.recordPause()
@@ -34,6 +34,45 @@ class TapMultiRouteAndroidTest {
             loop.playStop()
             Thread.sleep(35)
             assertTrue(loop.state.value.countInBeatsLeft > 0)
+        } finally {
+            loop.newProject(false)
+            loop.close()
+        }
+    }
+
+    @Test fun tapFirstDownbeatIsTickZeroAndDoesNotJoinSecondNote() {
+        val loop = controller()
+        try {
+            loop.newProject(true)
+            listOf(1_000L, 1_250L, 1_500L, 1_750L).let { taps ->
+                loop.recordPause()
+                taps.forEach { loop.tapTempo(it) }
+            }
+            assertTrue(loop.state.value.tapStartPending)
+            assertFalse(loop.state.value.recording)
+            // Wait for the actual transport transition rather than tap four.
+            val deadline = System.nanoTime() + 1_000_000_000L
+            while (!loop.state.value.recording && System.nanoTime() < deadline) Thread.sleep(2)
+            assertTrue(loop.state.value.recording)
+            loop.onMidi(NativeEngine.NOTE_ON, 0, 60, 100)
+            Thread.sleep(100)
+            loop.onMidi(NativeEngine.NOTE_OFF, 0, 60, 0)
+            Thread.sleep(150)
+            loop.onMidi(NativeEngine.NOTE_ON, 0, 62, 100)
+            Thread.sleep(100)
+            loop.onMidi(NativeEngine.NOTE_OFF, 0, 62, 0)
+            loop.recordPause()
+            val tracks = org.json.JSONObject(loop.exportDocument(false)).getJSONArray("tracks")
+            val piano = (0 until tracks.length()).map { tracks.getJSONObject(it) }
+                .first { it.getString("name") == "鋼琴" }
+            val events = piano.getJSONArray("events")
+            val notes = (0 until events.length()).map { events.getJSONArray(it) }
+            val first = notes.first { it.getInt(1) == NativeEngine.NOTE_ON && it.getInt(2) == 60 }
+            val second = notes.first { it.getInt(1) == NativeEngine.NOTE_ON && it.getInt(2) == 62 }
+            val release = notes.first { it.getInt(1) == NativeEngine.NOTE_OFF && it.getInt(2) == 60 }
+            assertEquals(0, first.getInt(0))
+            assertTrue(second.getInt(0) >= LoopMath.PPQ / 2)
+            assertTrue(release.getInt(0) < second.getInt(0))
         } finally {
             loop.newProject(false)
             loop.close()
