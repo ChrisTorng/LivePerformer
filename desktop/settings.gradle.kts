@@ -1,1 +1,1 @@
-rootProject.name = "LivePerformer-desktop-preview"
+rootProject.name = "LivePerformer-desktop"

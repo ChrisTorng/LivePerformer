@@ -1,4 +1,4 @@
-name: Windows desktop preview
+name: Windows desktop
 on:
   push:
     branches: [main]
@@ -18,14 +18,29 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.12.1'
-      - name: Build desktop distribution
-        run: gradle -p desktop clean test installDist --no-daemon
-      - name: Package portable Windows application
+      - name: Install native FluidSynth
+        shell: pwsh
+        run: vcpkg install fluidsynth:x64-windows
+      - name: Build native WASAPI adapter
         shell: pwsh
         run: |
-          jpackage --type app-image --name LivePerformerPreview --input desktop/build/install/LivePerformer-desktop-preview/lib --main-jar LivePerformer-desktop-preview.jar --main-class tw.idv.christorng.liveperformer.desktop.DesktopMainKt --dest desktop/build/package
-          Compress-Archive -Path desktop/build/package/LivePerformerPreview -DestinationPath desktop/build/LivePerformer-Windows-Preview.zip
+          cmake -S desktop/native -B desktop/build/native -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+          cmake --build desktop/build/native --config Release
+      - name: Build desktop
+        run: gradle -p desktop test installDist --no-daemon
+      - name: Package application
+        shell: pwsh
+        run: |
+          $lib = 'desktop/build/install/LivePerformer-desktop/lib'
+          Copy-Item desktop/build/native/Release/*.dll $lib
+          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/*.dll" $lib -Force
+          curl.exe -fL --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2 -o "$lib/GeneralUser-GS.sf2"
+          if ((Get-FileHash "$lib/GeneralUser-GS.sf2" -Algorithm SHA256).Hash.ToLower() -ne '9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe') { throw 'SoundFont checksum mismatch' }
+          jpackage --type app-image --name LivePerformer --input $lib --main-jar LivePerformer-desktop.jar --main-class tw.idv.christorng.liveperformer.desktop.DesktopMainKt --dest desktop/build/package
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path desktop/build/package/LivePerformer -DestinationPath desktop/build/LivePerformer-Windows.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: LivePerformer-Windows-Preview
-          path: desktop/build/LivePerformer-Windows-Preview.zip
+          name: LivePerformer-Windows
+          path: desktop/build/LivePerformer-Windows.zip
+          if-no-files-found: error

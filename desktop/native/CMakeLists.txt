@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+project(liveperformer_windows LANGUAGES CXX)
+find_package(JNI REQUIRED)
+find_package(FluidSynth CONFIG REQUIRED)
+add_library(liveperformer_windows SHARED WindowsSynth.cpp)
+target_compile_features(liveperformer_windows PRIVATE cxx_std_17)
+target_include_directories(liveperformer_windows PRIVATE ${JNI_INCLUDE_DIRS})
+target_link_libraries(liveperformer_windows PRIVATE FluidSynth::libfluidsynth)

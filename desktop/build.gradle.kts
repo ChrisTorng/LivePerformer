@@ -1,9 +1,15 @@
 plugins {
     kotlin("jvm") version "2.1.21"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.1.21"
+    id("org.jetbrains.compose") version "1.8.2"
     application
 }
-repositories { mavenCentral() }
-dependencies { implementation("org.json:json:20240303") }
+repositories { google(); mavenCentral() }
+dependencies {
+    implementation(compose.desktop.currentOs)
+    implementation(compose.material)
+    implementation("org.json:json:20240303")
+}
 kotlin {
     jvmToolchain(17)
     sourceSets.named("main") {

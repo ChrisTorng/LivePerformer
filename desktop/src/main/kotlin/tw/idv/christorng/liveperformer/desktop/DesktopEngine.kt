@@ -5,10 +5,11 @@ import javax.sound.midi.*
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-/** Desktop validation backend, not the final native low-latency audio implementation. */
-class PreviewEngine(initial: DesktopProject): AutoCloseable {
-    private val live = MidiSystem.getSynthesizer()
-    private val playback = MidiSystem.getSynthesizer()
+/** Desktop transport and MIDI input adapter. Native synthesis uses FluidSynth/WASAPI. */
+class DesktopEngine(initial: DesktopProject): AutoCloseable {
+    private val synth = WindowsSynth()
+    private val live = 0
+    private val playback = 16
     private val timer = Executors.newSingleThreadScheduledExecutor()
     private var input: MidiDevice? = null
     private var transmitter: Transmitter? = null
@@ -30,8 +31,7 @@ class PreviewEngine(initial: DesktopProject): AutoCloseable {
         private set
     init {
         try {
-            live.open()
-            playback.open()
+            synth.open()
             configure()
             timer.scheduleAtFixedRate({
                 try { advance() } catch (e: Exception) {
@@ -40,7 +40,7 @@ class PreviewEngine(initial: DesktopProject): AutoCloseable {
             },0,4,TimeUnit.MILLISECONDS)
         } catch (e: Exception) { close(); throw e }
     }
-    private fun channel(synth: Synthesizer, i: Int): MidiChannel = synth.channels[project.track(i).getInt("channel")]
+    private fun channel(group: Int, i: Int) = synth.channel(group + project.track(i).getInt("channel"))
     private fun readClips(p: DesktopProject) = MutableList(p.tracks.length()) { i -> if(p.midi(i)) p.events(i) else emptyList() }
     private fun configure() {
         for (i in 0 until project.tracks.length()) if(project.midi(i)) {
@@ -53,8 +53,8 @@ class PreviewEngine(initial: DesktopProject): AutoCloseable {
             }
         }
     }
-    private fun silence(s: Synthesizer) {
-        s.channels.filterNotNull().forEach { it.controlChange(64,0); it.allSoundsOff(); it.controlChange(11,127) }
+    private fun silence(group: Int) {
+        for (i in group until group + 16) synth.channel(i).apply { controlChange(64,0); allSoundsOff(); controlChange(11,127) }
     }
     @Synchronized fun setProject(p: DesktopProject) {
         stop()
@@ -87,10 +87,10 @@ class PreviewEngine(initial: DesktopProject): AutoCloseable {
     }
     @Synchronized fun stop() {
         playing=false; recording=false; captureTrack=null; take.clear()
-        if(playback.isOpen) silence(playback)
+        if(synth.isOpen) silence(playback)
         tick=0; status="停止"
     }
-    private fun dispatch(s: Synthesizer,i: Int,e: PortableMidiEvent) {
+    private fun dispatch(s: Int,i: Int,e: PortableMidiEvent) {
         val c=channel(s,i)
         when(e.type) {
             0 -> if(e.b==0) c.noteOff(e.a) else c.noteOn(e.a,e.b)
@@ -181,8 +181,7 @@ class PreviewEngine(initial: DesktopProject): AutoCloseable {
         timer.shutdownNow()
         synchronized(this) {
             transmitter?.close(); input?.close()
-            if(live.isOpen) { silence(live); live.close() }
-            if(playback.isOpen) { silence(playback); playback.close() }
+            synth.close()
             playing=false
         }
     }

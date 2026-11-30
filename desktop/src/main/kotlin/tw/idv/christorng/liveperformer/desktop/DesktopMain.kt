@@ -1,188 +1,117 @@
 package tw.idv.christorng.liveperformer.desktop
 
-import tw.idv.christorng.liveperformer.*
-import java.awt.*
-import java.awt.event.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.application
+import androidx.compose.ui.window.rememberWindowState
+import kotlinx.coroutines.delay
+import java.awt.FileDialog
 import java.io.File
-import javax.sound.midi.ShortMessage
-import javax.swing.*
-import javax.swing.filechooser.FileNameExtensionFilter
 
-fun main() = SwingUtilities.invokeLater {
-    try { DesktopWindow().isVisible=true }
-    catch(e:Exception) { JOptionPane.showMessageDialog(null,e.message,"LivePerformer 啟動失敗",JOptionPane.ERROR_MESSAGE) }
-}
-
-class DesktopWindow: JFrame("LivePerformer — Windows MIDI 預覽版") {
-    private var project=DesktopProject.demo()
-    private val engine=PreviewEngine(project)
-    private val tracks=JList<String>()
-    private val status=JLabel()
-    private val detail=JLabel()
-    private val roll=Roll()
-    private val midi=JComboBox(engine.devices().toTypedArray())
-    private var dirty=false
-    private val refresh=Timer(80) {
-        status.text=engine.status+"  |  "+project.bpm+" BPM  |  "+project.bars+" 小節"+(if(dirty) "  |  未另存" else "")
-        roll.repaint()
-    }
-    init {
-        defaultCloseOperation=DO_NOTHING_ON_CLOSE
-        minimumSize=Dimension(800,480)
-        setSize(1100,650)
-        layout=BorderLayout()
-        val top=JPanel(FlowLayout(FlowLayout.LEFT))
-        fun action(label:String,run:()->Unit) {
-            top.add(JButton(label).apply { addActionListener { guarded(run) } })
-        }
-        action("開啟 .lvp") { open() }
-        action("另存 .lvp") { save() }
-        action("播放") { engine.start(false) }
-        action("錄一輪") { engine.start(true); dirty=true }
-        action("停止") { engine.stop() }
-        top.add(midi)
-        action("連接 MIDI") { (midi.selectedItem as? javax.sound.midi.MidiDevice.Info)?.let(engine::connect) }
-        action("清除音符") {
-            val i=tracks.selectedIndex
-            if(i>=0 && project.midi(i) && JOptionPane.showConfirmDialog(this,"清除本軌 MIDI？","確認",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION) {
-                engine.replaceEvents(i,emptyList()); dirty=true; roll.repaint()
-            }
-        }
-        add(top,BorderLayout.NORTH)
-        tracks.selectionMode=ListSelectionModel.SINGLE_SELECTION
-        tracks.addListSelectionListener {
-            if(tracks.selectedIndex>=0) { engine.select(tracks.selectedIndex); roll.repaint() }
-        }
-        val split=JSplitPane(JSplitPane.HORIZONTAL_SPLIT,JScrollPane(tracks),roll)
-        split.dividerLocation=200
-        add(split,BorderLayout.CENTER)
-        val bottom=JPanel(BorderLayout())
-        val keys=JPanel(GridLayout(1,12))
-        for(n in 60..71) keys.add(JButton(listOf("C","C#","D","D#","E","F","F#","G","G#","A","A#","B")[n-60]).apply {
-            addMouseListener(object:MouseAdapter() {
-                override fun mousePressed(e:MouseEvent) { engine.accept(16,ShortMessage.NOTE_ON,n,100) }
-                override fun mouseReleased(e:MouseEvent) { engine.accept(16,ShortMessage.NOTE_OFF,n,0) }
-            })
-        })
-        bottom.add(keys,BorderLayout.NORTH)
-        bottom.add(detail,BorderLayout.CENTER)
-        bottom.add(status,BorderLayout.SOUTH)
-        add(bottom,BorderLayout.SOUTH)
-        addWindowListener(object:WindowAdapter() {
-            override fun windowClosing(e:WindowEvent) {
-                if(confirmDiscard()) { refresh.stop(); engine.close(); dispose() }
-            }
-        })
-        refreshTracks()
-        refresh.start()
-    }
-    private fun guarded(run:()->Unit) {
-        try { run() } catch(e:Exception) { JOptionPane.showMessageDialog(this,e.message,"LivePerformer",JOptionPane.ERROR_MESSAGE) }
-    }
-    private fun confirmDiscard() = !dirty || JOptionPane.showConfirmDialog(this,"有未另存的錄製或編輯，確定放棄？","確認",JOptionPane.YES_NO_OPTION)==JOptionPane.YES_OPTION
-    private fun chooser()=JFileChooser().apply { fileFilter=FileNameExtensionFilter("LivePerformer 專案","lvp") }
-    private fun open() {
-        if(!confirmDiscard()) return
-        val c=chooser()
-        if(c.showOpenDialog(this)!=JFileChooser.APPROVE_OPTION) return
-        val p=DesktopProject.open(c.selectedFile)
-        for(i in 0 until p.tracks.length()) if(p.midi(i)) p.events(i)
-        engine.setProject(p); project=p; dirty=false; refreshTracks()
-    }
-    private fun save() {
-        require(!engine.recording) { "請先完成錄製" }
-        val c=chooser()
-        if(c.showSaveDialog(this)!=JFileChooser.APPROVE_OPTION) return
-        val f=c.selectedFile
-        engine.saveCopy(if(f.extension.equals("lvp",true)) f else File(f.path+".lvp"))
-        dirty=false
-    }
-    private fun refreshTracks() {
-        tracks.setListData(Array(project.tracks.length()) { i ->
-            val t=project.track(i)
-            t.optString("name","樂器") + when {
-                !project.midi(i) -> " [音訊未支援]"
-                t.optString("fontId","gm")!="gm" -> " [音色替代]"
-                else -> ""
-            }
-        })
-        if(project.tracks.length()>0) tracks.selectedIndex=0
-        detail.text="MIDI 預覽｜Java Sound 合成｜不支援音訊軌、專用 SoundFont、MPK 路由及 OneDrive；原始欄位保留。"
-    }
-    private inner class Roll:JPanel() {
-        private val low=36
-        private val high=84
-        init {
-            background=Color(30,32,36)
-            toolTipText="停止後左鍵加入 1/4 拍音符；右鍵刪除音符。"
-            addMouseListener(object:MouseAdapter() {
-                override fun mousePressed(e:MouseEvent) = guarded {
-                    val i=tracks.selectedIndex
-                    if(engine.playing || i<0 || !project.midi(i)) return@guarded
-                    val pitch=(high-e.y*(high-low+1)/height.coerceAtLeast(1)).coerceIn(low,high)
-                    val raw=(e.x.toLong()*project.length/width.coerceAtLeast(1)).toInt()
-                    val step=LoopMath.PPQ/4
-                    val at=(raw/step*step).coerceIn(0,project.length-1)
-                    val events=engine.snapshotEvents(i).toMutableList()
-                    if(SwingUtilities.isRightMouseButton(e)) {
-                        val start=events.indexOfLast { it.type==0 && it.b>0 && it.a==pitch && it.tick<=raw }
-                        if(start>=0) {
-                            val end=(start+1 until events.size).firstOrNull {
-                                val n=events[it]; n.a==pitch && (n.type==1 || n.type==0 && n.b==0)
-                            }
-                            if(end!=null && raw<=events[end].tick) { events.removeAt(end); events.removeAt(start) }
-                        }
-                    } else if(SwingUtilities.isLeftMouseButton(e) && at<project.length-1) {
-                        val end=(at+step).coerceAtMost(project.length-1)
-                        // Avoid overlapping same-pitch notes in this basic editor.
-                        var held=false
-                        var overlap=false
-                        for(n in events.sortedBy { it.tick }) if(n.a==pitch && n.type in 0..1) {
-                            if(n.tick<=at) held=n.type==0 && n.b>0
-                            if(n.tick in at until end && n.type==0 && n.b>0) overlap=true
-                        }
-                        if(!held && !overlap) {
-                            events.add(PortableMidiEvent(at,0,pitch,100))
-                            events.add(PortableMidiEvent(end,1,pitch,0))
+fun main() = application {
+    val initial=remember { DesktopProject.demo() }
+    val result=remember { runCatching { DesktopEngine(initial) } }
+    val engine=result.getOrNull()
+    DisposableEffect(engine) { onDispose { engine?.close() } }
+    Window(onCloseRequest=::exitApplication,title="LivePerformer",state=rememberWindowState(width=1100.dp,height=650.dp)) {
+        MaterialTheme(colors=darkColors()) {
+            Surface(Modifier.fillMaxSize()) {
+                if(engine==null) Text("音訊啟動失敗："+result.exceptionOrNull()?.message)
+                else {
+                    var project by remember { mutableStateOf(initial) }
+                    var selected by remember { mutableStateOf(0) }
+                    var tick by remember { mutableStateOf(0) }
+                    var status by remember { mutableStateOf("") }
+                    var notes by remember { mutableStateOf(emptyList<tw.idv.christorng.liveperformer.PortableMidiEvent>()) }
+                    var error by remember { mutableStateOf<String?>(null) }
+                    var dirty by remember { mutableStateOf(false) }
+                    var devices by remember { mutableStateOf(engine.devices()) }
+                    var deviceMenu by remember { mutableStateOf(false) }
+                    fun guarded(block:()->Unit) { runCatching(block).onFailure { error=it.message ?: it.toString() } }
+                    fun choose(mode:Int):File? = FileDialog(window,if(mode==FileDialog.LOAD) "開啟專案" else "另存專案",mode).let {
+                        it.isVisible=true
+                        val f=it.file?.let { name -> File(it.directory,name) }
+                        it.dispose(); f
+                    }
+                    LaunchedEffect(engine,project,selected) {
+                        while(true) {
+                            tick=engine.tick; status=engine.status
+                            notes=if(selected in 0 until project.tracks.length() && project.midi(selected)) engine.snapshotEvents(selected) else emptyList()
+                            delay(50)
                         }
                     }
-                    engine.replaceEvents(i,events.sortedBy { it.tick }); dirty=true; repaint()
+                    Column(Modifier.fillMaxSize().padding(12.dp)) {
+                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Button(onClick={guarded {
+                                check(!dirty) { "請先另存目前專案" }
+                                choose(FileDialog.LOAD)?.let { f ->
+                                    val p=DesktopProject.open(f)
+                                    engine.setProject(p); project=p; selected=0
+                                }
+                            }}) { Text("開啟") }
+                            Button(onClick={guarded {
+                                check(!engine.recording) { "請先完成錄製" }
+                                choose(FileDialog.SAVE)?.let { f ->
+                                    engine.saveCopy(if(f.extension.equals("lvp",true)) f else File(f.path+".lvp"))
+                                    dirty=false
+                                }
+                            }}) { Text("另存") }
+                            Button(onClick={guarded { engine.start(false) }}) { Text("播放") }
+                            Button(onClick={guarded { engine.start(true); dirty=true }}) { Text("錄一輪") }
+                            Button(onClick={engine.stop()}) { Text("停止") }
+                            Box {
+                                Button(onClick={devices=engine.devices();deviceMenu=true}) { Text("MIDI 裝置") }
+                                DropdownMenu(expanded=deviceMenu,onDismissRequest={deviceMenu=false}) {
+                                    devices.forEach { d -> DropdownMenuItem(onClick={deviceMenu=false;guarded { engine.connect(d) }}) { Text(d.name) } }
+                                }
+                            }
+                            Text("${project.bpm} BPM  |  ${project.bars} 小節")
+                        }
+                        Row(Modifier.weight(1f).fillMaxWidth()) {
+                            Column(Modifier.width(210.dp).verticalScroll(rememberScrollState())) {
+                                for(i in 0 until project.tracks.length()) {
+                                    val t=project.track(i)
+                                    Surface(color=if(i==selected) MaterialTheme.colors.primary.copy(alpha=.35f) else MaterialTheme.colors.surface) {
+                                        Text(t.optString("name","樂器")+if(!project.midi(i)) "（音訊）" else "",Modifier.fillMaxWidth().clickable { guarded { engine.select(i);selected=i } }.padding(12.dp))
+                                    }
+                                }
+                            }
+                            Canvas(Modifier.weight(1f).fillMaxHeight()) {
+                                val length=project.length.toFloat()
+                                val h=size.height/128f
+                                for(pitch in 0..127) drawLine(if(pitch%12==0) Color.DarkGray else Color(0xff303030),Offset(0f,pitch*h),Offset(size.width,pitch*h))
+                                val beats=project.bars*project.beats
+                                for(b in 0..beats) { val x=b*size.width/beats; drawLine(Color.Gray,Offset(x,0f),Offset(x,size.height)) }
+                                val held=mutableMapOf<Int,Int>()
+                                fun note(p:Int,start:Int,end:Int) {
+                                    drawRect(Color(0xff69b6e8),Offset(start/length*size.width,(127-p)*h),Size(((end-start)/length*size.width).coerceAtLeast(1f),h.coerceAtLeast(1f)))
+                                }
+                                notes.sortedBy { it.tick }.forEach { e ->
+                                    if(e.type==0 && e.b>0) held.put(e.a,e.tick)?.let { note(e.a,it,e.tick) }
+                                    else if(e.type==1 || e.type==0 && e.b==0) held.remove(e.a)?.let { note(e.a,it,e.tick) }
+                                }
+                                held.forEach { (p,s) -> note(p,s,project.length) }
+                                val x=tick/length*size.width
+                                drawLine(Color.White,Offset(x,0f),Offset(x,size.height),2f)
+                            }
+                        }
+                        Text(status+if(dirty) "  |  未另存" else "")
+                        Text("FluidSynth / WASAPI ｜ MIDI 循環演奏")
+                    }
+                    error?.let { msg -> AlertDialog(onDismissRequest={error=null},title={Text("LivePerformer")},text={Text(msg)},confirmButton={TextButton(onClick={error=null}) { Text("確定") }}) }
                 }
-            })
-        }
-        override fun paintComponent(g:Graphics) {
-            super.paintComponent(g)
-            val h=height.toDouble()/(high-low+1)
-            for(n in low..high) {
-                val y=((high-n)*h).toInt()
-                g.color=if(n%12==0) Color(70,76,85) else Color(45,48,54)
-                g.drawLine(0,y,width,y)
-                if(n%12==0) { g.color=Color.LIGHT_GRAY; g.drawString("C"+(n/12-1),4,y+12) }
             }
-            for(b in 0..project.bars*project.beats) {
-                val x=b*width/(project.bars*project.beats)
-                g.color=if(b%project.beats==0) Color(100,105,115) else Color(52,56,64)
-                g.drawLine(x,0,x,height)
-            }
-            val i=tracks.selectedIndex
-            if(i>=0 && project.midi(i)) {
-                val held=mutableMapOf<Int,PortableMidiEvent>()
-                fun note(on:PortableMidiEvent,end:Int) {
-                    if(on.a !in low..high) return
-                    val x=(on.tick.toLong()*width/project.length).toInt()
-                    val w=((end-on.tick).toLong()*width/project.length).toInt().coerceAtLeast(2)
-                    g.color=Color(97,170,221)
-                    g.fillRect(x,((high-on.a)*h).toInt(),w,h.toInt().coerceAtLeast(2))
-                }
-                for(e in engine.snapshotEvents(i).sortedBy { it.tick }) {
-                    if(e.type==0 && e.b>0) held.put(e.a,e)?.let { note(it,e.tick) }
-                    else if(e.type==1 || e.type==0 && e.b==0) held.remove(e.a)?.let { note(it,e.tick) }
-                }
-                held.values.forEach { note(it,project.length) }
-            }
-            g.color=Color.WHITE
-            val x=engine.tick.toLong()*width/project.length
-            g.drawLine(x.toInt(),0,x.toInt(),height)
         }
     }
 }
