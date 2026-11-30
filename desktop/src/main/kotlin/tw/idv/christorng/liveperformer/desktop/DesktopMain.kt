@@ -19,9 +19,22 @@ import kotlinx.coroutines.delay
 import java.awt.FileDialog
 import java.io.File
 
-fun main() = application {
+fun main(args: Array<String>) {
+    if (args.firstOrNull() == "--self-test") {
+        val report = File(args.getOrNull(1) ?: error("Missing self-test report path"))
+        WindowsSynth().use { synth ->
+            synth.open(audio=false)
+            check(synth.verifyRenderedSound()) { "Native FluidSynth render failed" }
+        }
+        report.writeText("PASS: native DLL, bundled SoundFont and PCM render\n")
+        return
+    }
+    desktopApp()
+}
+
+private fun desktopApp() = application {
     val initial=remember { DesktopProject.demo() }
-    val result=remember { runCatching { DesktopEngine(initial) } }
+    val result=remember { runCatching { DesktopStorage.ensure(); DesktopEngine(initial) } }
     val engine=result.getOrNull()
     DisposableEffect(engine) { onDispose { engine?.close() } }
     Window(onCloseRequest=::exitApplication,title="LivePerformer",state=rememberWindowState(width=1100.dp,height=650.dp)) {
@@ -40,6 +53,7 @@ fun main() = application {
                     var deviceMenu by remember { mutableStateOf(false) }
                     fun guarded(block:()->Unit) { runCatching(block).onFailure { error=it.message ?: it.toString() } }
                     fun choose(mode:Int):File? = FileDialog(window,if(mode==FileDialog.LOAD) "開啟專案" else "另存專案",mode).let {
+                        it.directory=DesktopStorage.projects.absolutePath
                         it.isVisible=true
                         val f=it.file?.let { name -> File(it.directory,name) }
                         it.dispose(); f

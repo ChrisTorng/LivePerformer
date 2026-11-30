@@ -8,14 +8,14 @@ class WindowsSynth : AutoCloseable {
     private var handle = 0L
     val isOpen get() = handle != 0L
 
-    fun open() {
+    fun open(audio: Boolean = true) {
         check(!isOpen)
         val dir = File(WindowsSynth::class.java.protectionDomain.codeSource.location.toURI()).parentFile
         val assets = File(System.getProperty("liveperformer.native.dir",dir.absolutePath))
         System.load(File(assets,"liveperformer_windows.dll").absolutePath)
         val font = File(assets,"GeneralUser-GS.sf2")
         require(font.isFile) { "找不到 GeneralUser-GS.sf2" }
-        handle = create(font.absolutePath.toByteArray(StandardCharsets.UTF_8),48000,128)
+        handle = create(font.absolutePath.toByteArray(StandardCharsets.UTF_8),48000,128,audio)
         check(isOpen) { "無法啟動 FluidSynth WASAPI 音訊" }
     }
     fun channel(index: Int): Channel {
@@ -38,7 +38,12 @@ class WindowsSynth : AutoCloseable {
         handle=0
         if(h!=0L) destroy(h)
     }
-    private external fun create(path: ByteArray, rate: Int, period: Int): Long
+    fun verifyRenderedSound(): Boolean {
+        check(isOpen)
+        return renderCheck(handle)
+    }
+    private external fun renderCheck(handle: Long): Boolean
+    private external fun create(path: ByteArray, rate: Int, period: Int, audio: Boolean): Long
     private external fun event(handle: Long, channel: Int, type: Int, a: Int, b: Int): Boolean
     private external fun destroy(handle: Long)
 }

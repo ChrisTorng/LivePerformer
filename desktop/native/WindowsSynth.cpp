@@ -3,6 +3,9 @@
 #include <memory>
 #include <string>
 #include <cstdint>
+#include <array>
+#include <algorithm>
+#include <cmath>
 
 namespace {
 struct Engine {
@@ -19,7 +22,7 @@ struct Engine {
 Engine* from(jlong h) { return reinterpret_cast<Engine*>(static_cast<intptr_t>(h)); }
 }
 extern "C" JNIEXPORT jlong JNICALL Java_tw_idv_christorng_liveperformer_desktop_WindowsSynth_create(
-    JNIEnv* env, jobject, jbyteArray path, jint rate, jint period) {
+    JNIEnv* env, jobject, jbyteArray path, jint rate, jint period, jboolean audio) {
     try {
         if (!path || rate < 8000 || rate > 192000 || period < 64 || period > 2048) return 0;
         std::string filename(static_cast<size_t>(env->GetArrayLength(path)), '\0');
@@ -28,7 +31,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_tw_idv_christorng_liveperformer_desktop_
         auto e = std::make_unique<Engine>();
         e->settings = new_fluid_settings();
         if (!e->settings) return 0;
-        fluid_settings_setstr(e->settings, "audio.driver", "wasapi");
+        if (fluid_settings_setstr(e->settings, "audio.driver", "wasapi") != FLUID_OK) return 0;
         fluid_settings_setnum(e->settings, "synth.sample-rate", rate);
         fluid_settings_setint(e->settings, "audio.period-size", period);
         fluid_settings_setint(e->settings, "audio.periods", 3);
@@ -43,8 +46,10 @@ extern "C" JNIEXPORT jlong JNICALL Java_tw_idv_christorng_liveperformer_desktop_
         if (e->font == FLUID_FAILED) return 0;
         fluid_synth_set_channel_type(e->synth, 9, CHANNEL_TYPE_DRUM);
         fluid_synth_set_channel_type(e->synth, 25, CHANNEL_TYPE_DRUM);
-        e->driver = new_fluid_audio_driver(e->settings, e->synth);
-        if (!e->driver) return 0;
+        if (audio) {
+            e->driver = new_fluid_audio_driver(e->settings, e->synth);
+            if (!e->driver) return 0;
+        }
         return static_cast<jlong>(reinterpret_cast<intptr_t>(e.release()));
     } catch (...) { return 0; }
 }
@@ -65,3 +70,20 @@ extern "C" JNIEXPORT jboolean JNICALL Java_tw_idv_christorng_liveperformer_deskt
 }
 extern "C" JNIEXPORT void JNICALL Java_tw_idv_christorng_liveperformer_desktop_WindowsSynth_destroy(
     JNIEnv*, jobject, jlong handle) { delete from(handle); }
+
+extern "C" JNIEXPORT jboolean JNICALL Java_tw_idv_christorng_liveperformer_desktop_WindowsSynth_renderCheck(
+    JNIEnv*, jobject, jlong handle) {
+    auto e = from(handle);
+    if (!e || e->driver) return JNI_FALSE;
+    if (fluid_synth_program_select(e->synth, 0, e->font, 0, 0) != FLUID_OK) return JNI_FALSE;
+    if (fluid_synth_noteon(e->synth, 0, 60, 100) != FLUID_OK) return JNI_FALSE;
+    std::array<float, 4096> left{}, right{};
+    if (fluid_synth_write_float(e->synth, 4096, left.data(), 0, 1, right.data(), 0, 1) != FLUID_OK) return JNI_FALSE;
+    fluid_synth_all_sounds_off(e->synth, 0);
+    float peak = 0;
+    for (float v : left) {
+        if (!std::isfinite(v)) return JNI_FALSE;
+        peak = std::max(peak, std::abs(v));
+    }
+    return peak > 0.00001f ? JNI_TRUE : JNI_FALSE;
+}

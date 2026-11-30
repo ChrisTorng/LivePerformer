@@ -25,22 +25,64 @@ jobs:
         shell: pwsh
         run: |
           cmake -S desktop/native -B desktop/build/native -A x64 "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build desktop/build/native --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build desktop
         run: gradle -p desktop test installDist --no-daemon
-      - name: Package application
+      - name: Package portable application
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $lib = 'desktop/build/install/LivePerformer-desktop/lib'
-          Copy-Item desktop/build/native/Release/*.dll $lib
-          Copy-Item "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin/*.dll" $lib -Force
+          Copy-Item desktop/build/native/Release/liveperformer_windows.dll $lib
+          $bin = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin"
           curl.exe -fL --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2 -o "$lib/GeneralUser-GS.sf2"
-          if ((Get-FileHash "$lib/GeneralUser-GS.sf2" -Algorithm SHA256).Hash.ToLower() -ne '9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe') { throw 'SoundFont checksum mismatch' }
-          jpackage --type app-image --name LivePerformer --input $lib --main-jar LivePerformer-desktop.jar --main-class tw.idv.christorng.liveperformer.desktop.DesktopMainKt --dest desktop/build/package
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path desktop/build/package/LivePerformer -DestinationPath desktop/build/LivePerformer-Windows.zip
+          if ((Get-FileHash "$lib/GeneralUser-GS.sf2" -Algorithm SHA256).Hash.ToLower() -ne '9575028c7a1f589f5770fccc8cff2734566af40cd26ed836944e9a5152688cfe') { throw 'SoundFont checksum mismatch' }
+          jpackage --type app-image --name LivePerformer --input $lib --main-jar LivePerformer-desktop.jar --main-class tw.idv.christorng.liveperformer.desktop.DesktopMainKt --dest desktop/build/package --add-modules ALL-MODULE-PATH
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $app = 'desktop/build/package/LivePerformer'
+          Copy-Item "$bin/*.dll" $app -Force
+          $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -property installationPath
+          $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$crt) { throw 'Visual C++ runtime redistributable not found' }
+          Copy-Item "$($crt.FullName)/*.dll" $app -Force
+          Set-Content "$app/BUILD-COMMIT.txt" $env:GITHUB_SHA -Encoding ascii
+          $licenses = "$app/licenses"
+          New-Item -ItemType Directory -Path $licenses | Out-Null
+          Get-ChildItem "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows/share" -Directory | ForEach-Object {
+            $copyright = Join-Path $_.FullName 'copyright'
+            if (Test-Path $copyright) { Copy-Item $copyright (Join-Path $licenses ($_.Name + '.txt')) }
+          }
+          curl.exe -fL --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/LICENSE -o "$licenses/GeneralUser-GS.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'GeneralUser license download failed' }
+          Compress-Archive -Path $app -DestinationPath desktop/build/LivePerformer-Windows-x64.zip
+          $zip = 'desktop/build/LivePerformer-Windows-x64.zip'
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          Set-Content "$zip.sha256" "$hash  LivePerformer-Windows-x64.zip" -Encoding ascii
+      - name: Test extracted application and native PCM rendering
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $test = Join-Path $env:RUNNER_TEMP 'LivePerformer clean extraction'
+          Expand-Archive desktop/build/LivePerformer-Windows-x64.zip $test
+          $app = Join-Path $test 'LivePerformer'
+          $report = Join-Path $test 'self-test.txt'
+          $oldPath = $env:PATH
+          $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
+          try {
+            $process = Start-Process -FilePath "$app/LivePerformer.exe" -WorkingDirectory $test -ArgumentList @('--self-test', ('"' + $report + '"')) -PassThru
+            if (!$process.WaitForExit(120000)) { $process.Kill(); throw 'Self-test timeout' }
+            if ($process.ExitCode -ne 0) { throw "Self-test failed: $($process.ExitCode)" }
+            if (!(Test-Path $report) -or !(Select-String -Path $report -Pattern '^PASS:')) { throw 'No passing native render report' }
+            Get-Content $report
+          } finally { $env:PATH = $oldPath }
       - uses: actions/upload-artifact@v4
         with:
-          name: LivePerformer-Windows
-          path: desktop/build/LivePerformer-Windows.zip
+          name: LivePerformer-Windows-x64
+          path: |
+            desktop/build/LivePerformer-Windows-x64.zip
+            desktop/build/LivePerformer-Windows-x64.zip.sha256
           if-no-files-found: error

@@ -38,7 +38,7 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
                     synchronized(this) { stop(); status = "播放失敗：" + e.message }
                 }
             },0,4,TimeUnit.MILLISECONDS)
-        } catch (e: Exception) { close(); throw e }
+        } catch (e: Throwable) { close(); throw e }
     }
     private fun channel(group: Int, i: Int) = synth.channel(group + project.track(i).getInt("channel"))
     private fun readClips(p: DesktopProject) = MutableList(p.tracks.length()) { i -> if(p.midi(i)) p.events(i) else emptyList() }
