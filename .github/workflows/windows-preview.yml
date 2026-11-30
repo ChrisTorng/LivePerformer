@@ -1,0 +1,31 @@
+name: Windows desktop preview
+on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', 'app/src/main/java/tw/idv/christorng/liveperformer/PortableLoop.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/LoopMath.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/ArrangementPlan.kt', '.github/workflows/windows-preview.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.12.1'
+      - name: Build desktop distribution
+        run: gradle -p desktop clean test installDist --no-daemon
+      - name: Package portable Windows application
+        shell: pwsh
+        run: |
+          jpackage --type app-image --name LivePerformerPreview --input desktop/build/install/LivePerformer-desktop-preview/lib --main-jar LivePerformer-desktop-preview.jar --main-class tw.idv.christorng.liveperformer.desktop.DesktopMainKt --dest desktop/build/package
+          Compress-Archive -Path desktop/build/package/LivePerformerPreview -DestinationPath desktop/build/LivePerformer-Windows-Preview.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LivePerformer-Windows-Preview
+          path: desktop/build/LivePerformer-Windows-Preview.zip
