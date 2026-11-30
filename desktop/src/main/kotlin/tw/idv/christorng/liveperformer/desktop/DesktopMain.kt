@@ -136,9 +136,12 @@ private fun desktopApp() = application {
                     }
                     if(showCloud) DesktopCloudDialog(cloud, onDismiss={showCloud=false}, upload={
                         val f=savedFile ?: error("請先另存專案")
-                        f.name to OneDriveProjects.ensureIdentity(f.readText())
+                        val content=f.readText()
+                        check(runCatching { OneDriveProjects.projectId(content) }.isSuccess) { "舊專案請先另存以建立同步識別碼" }
+                        f.name to content
                     }, download={ revision,content ->
-                        val target=File(DesktopStorage.projects,revision.fileName)
+                        val safeName=revision.displayName.replace(Regex("[^\\p{L}\\p{N} _.-]"),"_").take(60).trim(' ','.')
+                        val target=File(DesktopStorage.projects,safeName+" ("+revision.digest.take(12)+").lvp")
                         if(!target.exists()) java.nio.file.Files.writeString(target.toPath(),content,java.nio.file.StandardOpenOption.CREATE_NEW)
                         else check(target.readText()==content) { "本機已有不同內容的版本" }
                     })

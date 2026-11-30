@@ -5,7 +5,7 @@ on:
     paths: ['desktop/**', 'app/src/main/java/tw/idv/christorng/liveperformer/PortableLoop.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/LoopMath.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/ArrangementPlan.kt', '.github/workflows/windows-preview.yml']
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   windows:
     runs-on: windows-latest
@@ -86,3 +86,23 @@ jobs:
             desktop/build/LivePerformer-Windows-x64.zip
             desktop/build/LivePerformer-Windows-x64.zip.sha256
           if-no-files-found: error
+
+      - name: Publish verified Windows package
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $gradle = Get-Content app/build.gradle.kts -Raw
+          if ($gradle -notmatch 'versionName\s*=\s*"([^"]+)"') { throw 'Version not found' }
+          $version = $Matches[1]
+          $tag = "windows-v$version-dev"
+          $zip = 'desktop/build/LivePerformer-Windows-x64.zip'
+          $hash = "$zip.sha256"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip $hash --clobber
+          } else {
+            gh release create $tag $zip $hash --target $env:GITHUB_SHA --prerelease --title "LivePerformer Windows v$version (development)" --notes "Portable x64 ZIP; native offline render self-test passed. Unsigned EXE; actual WASAPI device and feature validation remain required."
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

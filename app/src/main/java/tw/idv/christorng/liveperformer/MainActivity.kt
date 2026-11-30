@@ -847,7 +847,7 @@ private fun PerformerScreen() {
             onClientId = { settings.edit().putString("oneDriveClientId", it).apply() },
             onDismiss = { showCloud = false },
             upload = { val entry = projectStorage.list(false).firstOrNull { it.fileName == projectSession.currentProject } ?: error("請先儲存專案")
-                entry.fileName to OneDriveProjects.ensureIdentity(projectStorage.read(entry)) },
+                entry.fileName to projectStorage.readForCloud(entry) },
             download = { revision, content ->
                 projectStorage.importExternal(revision.displayName + ".lvp", content)
                 Unit

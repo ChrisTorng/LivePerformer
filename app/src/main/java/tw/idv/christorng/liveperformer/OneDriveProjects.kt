@@ -43,7 +43,7 @@ class OneDriveProjects {
             val clean=name.removeSuffix(".lvp").replace(Regex("[^\\p{L}\\p{N} _.-]"),"_").take(60).trim(' ','.').ifBlank { "Project" }
             return projectId(json)+"--"+digest(json.toByteArray(Charsets.UTF_8))+"--"+clean+".lvp"
         }
-        private val namePattern=Regex("^[0-9a-f-]{36}--[0-9a-f]{64}--.+\\.lvp$")
+        private val namePattern=Regex("^[0-9a-f-]{36}--[0-9a-f]{64}--[\\p{L}\\p{N} _.-]{1,60}\\.lvp$")
         private fun validProject(json:String) {
             val o=JSONObject(json)
             require(o.optString("format")=="liveperformer.v1" && o.optString("type")=="project") { "不支援的專案格式" }
