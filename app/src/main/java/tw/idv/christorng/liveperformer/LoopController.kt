@@ -88,6 +88,8 @@ class LoopController(context: Context) {
         var waveform = emptyList<Float>()
         fun replacePcm(value: ShortArray) { pcm = value; waveform = LoopPcm.peaks(value) }
         val heldVelocities = mutableMapOf<Int, Int>()
+        val playbackHeldVelocities = mutableMapOf<Int, Int>()
+        val playbackChannel get() = channel + 16
         var activityLevel = 0f // MIDI activity proxy, not measured PCM amplitude.
     }
 
@@ -769,8 +771,10 @@ class LoopController(context: Context) {
         // muted, pad-only, or not a recording destination.
         val inputVelocities = physicalKeybed.velocities().toMutableMap()
         tracks.filter { it.id in inputTargetIds && !it.isAudio }.forEach { track ->
-            keyVelocities[track.channel]?.forEach { (pitch, velocity) ->
-                inputVelocities[pitch] = maxOf(inputVelocities[pitch] ?: 0, velocity)
+            for (channel in listOf(track.channel, track.playbackChannel)) {
+                keyVelocities[channel]?.forEach { (pitch, velocity) ->
+                    inputVelocities[pitch] = maxOf(inputVelocities[pitch] ?: 0, velocity)
+                }
             }
         }
         return LoopView(bpm, bars, beatsPerBar, beatUnit, quantizeDivision, metronome, metronomeVolume, playing, recordArmed,
@@ -923,17 +927,13 @@ class LoopController(context: Context) {
             // Replace, never overdub. Keep the previous recording through an empty pass.
             if (track.events.isNotEmpty()) {
                 // Punch-in must silence the old take immediately, before this NoteOn.
-                NativeEngine.midi(NativeEngine.CONTROLLER, track.channel, 64, 0)
-                NativeEngine.midi(NativeEngine.CONTROLLER, track.channel, 120, 0)
-                keysDown.remove(track.channel)
-                keyVelocities.remove(track.channel)
-                track.heldVelocities.clear()
+                silencePlayback(track)
             }
             track.events.clear()
             // An old expression curve might have left this synth channel quiet.
             // Reset only when no new live CC11 gesture has been captured.
             if (pendingExpressionByTrack[track.id].isNullOrEmpty())
-                NativeEngine.midi(NativeEngine.CONTROLLER, track.channel, 11, 127)
+                NativeEngine.midi(NativeEngine.CONTROLLER, track.playbackChannel, 11, 127)
             heldRecordingNotesByTrack.remove(track.id)
             // Do not cut off a live note that began just before the downbeat.
             takeHasNotesByTrack += track.id
@@ -957,22 +957,24 @@ class LoopController(context: Context) {
         hasUnsavedChanges = true
     }
 
-    private fun noteActivity(track: Track, type: Int, note: Int, velocity: Int) {
+    private fun noteActivity(track: Track, type: Int, note: Int, velocity: Int, playback: Boolean = false) {
+        val held = if (playback) track.playbackHeldVelocities else track.heldVelocities
         if (type == NativeEngine.NOTE_ON && velocity > 0) {
-            track.heldVelocities[note] = velocity
+            held[note] = velocity
             track.activityLevel = maxOf(track.activityLevel, velocity / 127f)
         } else if (type == NativeEngine.NOTE_OFF || type == NativeEngine.NOTE_ON && velocity == 0) {
-            track.heldVelocities.remove(note)
+            held.remove(note)
         }
     }
 
     private fun resetActivity() {
-        tracks.forEach { t -> t.heldVelocities.clear(); t.activityLevel = 0f }
+        tracks.forEach { t -> t.heldVelocities.clear(); t.playbackHeldVelocities.clear(); t.activityLevel = 0f }
     }
 
     private fun decayActivity() {
         tracks.forEach { t ->
-            val held = (t.heldVelocities.values.maxOrNull() ?: 0) / 127f
+            val held = maxOf(t.heldVelocities.values.maxOrNull() ?: 0,
+                t.playbackHeldVelocities.values.maxOrNull() ?: 0) / 127f
             t.activityLevel = maxOf(held, t.activityLevel * 0.88f)
         }
     }
@@ -1072,14 +1074,14 @@ class LoopController(context: Context) {
             for (track in tracks) for (e in track.events) {
                 val occurrence = LoopMath.nextOccurrence(lastScheduled, e.tick, length)
                 if (occurrence <= absoluteTick && occurrence > absoluteTick - length) {
-                    noteActivity(track, e.type, e.note, e.velocity)
                     if (!track.muted && (!anySolo || track.solo) &&
                         !(track.id in recordingTargets && track.id in takeHasNotesByTrack) &&
                         !(track.id in recordingTargets &&
                             pendingExpressionByTrack[track.id]?.isNotEmpty() == true &&
                             e.type == NativeEngine.CONTROLLER && e.note == 11)) {
-                        sendToSynth(track, e.type, e.note, e.velocity)
-                        displayKey(track.channel, e.type, e.note, e.velocity)
+                        sendToSynth(track, e.type, e.note, e.velocity, playback = true)
+                        noteActivity(track, e.type, e.note, e.velocity, playback = true)
+                        displayKey(track.playbackChannel, e.type, e.note, e.velocity)
                     }
                 }
             }
@@ -1119,6 +1121,7 @@ class LoopController(context: Context) {
             // A stopped take must never leave CC11 attenuation on a channel.
             tracks.filterNot { it.isAudio }.forEach {
                 NativeEngine.midi(NativeEngine.CONTROLLER, it.channel, 11, 127)
+                NativeEngine.midi(NativeEngine.CONTROLLER, it.playbackChannel, 11, 127)
             }
             liveInputOwners.clear()
         routedHeldNotes.clear()
@@ -1250,6 +1253,7 @@ class LoopController(context: Context) {
         keysDown.remove(track.channel)
         keyVelocities.remove(track.channel)
         track.heldVelocities.clear()
+        silencePlayback(track)
         track.activityLevel = 0f
         routedHeldNotes.values.forEach { owners -> owners.removeAll { it.first == id } }
         val iterator = liveInputOwners.iterator()
@@ -1315,18 +1319,19 @@ class LoopController(context: Context) {
     private fun isDrumTrack(track: Track): Boolean =
         track.channel == 9 || track.bank >= 128 || track.category == "鼓組"
 
-    private fun sendToSynth(track: Track, type: Int, canonical: Int, velocity: Int) {
+    private fun sendToSynth(track: Track, type: Int, canonical: Int, velocity: Int, playback: Boolean = false) {
+        val channel = if (playback) track.playbackChannel else track.channel
         if (type == NativeEngine.CONTROLLER || type == NativeEngine.PITCH_BEND) {
-            NativeEngine.midi(type, track.channel, canonical, velocity)
+            NativeEngine.midi(type, channel, canonical, velocity)
             return
         }
         val drumMap = if (isDrumTrack(track)) drumMaps.forPreset(track.fontId, track.bank, track.program) else null
         // SoundFont exclusiveClass is authoritative. NoteOff is a helpful fallback
         // for open-hat samples that respond to release; some one-shots ignore it.
         if (drumMap != null && type == NativeEngine.NOTE_ON && velocity > 0 && canonical == 42)
-            NativeEngine.midi(NativeEngine.NOTE_OFF, track.channel,
+            NativeEngine.midi(NativeEngine.NOTE_OFF, channel,
                 drumMap.outputNote(46), 0)
-        NativeEngine.midi(type, track.channel,
+        NativeEngine.midi(type, channel,
             drumMap?.outputNote(canonical) ?: canonical, velocity)
     }
 
@@ -1369,8 +1374,8 @@ class LoopController(context: Context) {
         if (type == NativeEngine.NOTE_ON || type == NativeEngine.NOTE_OFF)
             displayKey(track.channel, type, a, b)
         noteActivity(track, type, a, b)
-        if (!track.muted && (tracks.none { it.solo } || track.solo))
-            sendToSynth(track, type, a, b)
+        // Mute/Solo filter recorded playback only; live input and capture are independent.
+        sendToSynth(track, type, a, b)
         if (type == NativeEngine.NOTE_ON || type == NativeEngine.NOTE_OFF) publish()
     }
 
@@ -1468,9 +1473,10 @@ class LoopController(context: Context) {
                         val target = if (route.action == "slot-volume")
                             tracks.getOrNull(route.noteBase) else track
                         if (target != null) {
-                            if (route.action == "pan" && !target.isAudio) NativeEngine.midi(
-                                NativeEngine.CONTROLLER, target.channel, 10, event.data2)
-                            else if (route.action != "pan") setTrackVolume(target.id, event.data2)
+                            if (route.action == "pan" && !target.isAudio) {
+                                NativeEngine.midi(NativeEngine.CONTROLLER, target.channel, 10, event.data2)
+                                NativeEngine.midi(NativeEngine.CONTROLLER, target.playbackChannel, 10, event.data2)
+                            } else if (route.action != "pan") setTrackVolume(target.id, event.data2)
                         }
                     }
                     "metronome-volume" -> setMetronome(event.data2 >= 64)
@@ -1877,7 +1883,10 @@ class LoopController(context: Context) {
         val next = value.coerceIn(0, 127)
         if (t.volume == next) return
         t.volume = next
-        if (!t.isAudio) NativeEngine.midi(NativeEngine.CONTROLLER, t.channel, 7, next)
+        if (!t.isAudio) {
+            NativeEngine.midi(NativeEngine.CONTROLLER, t.channel, 7, next)
+            NativeEngine.midi(NativeEngine.CONTROLLER, t.playbackChannel, 7, next)
+        }
         changed()
     }
     @Synchronized fun setKeyboardBase(id: Int, value: Int) {
@@ -1916,7 +1925,7 @@ class LoopController(context: Context) {
         inputTargetIds += id
         releaseDepartedInputs(previous, inputTargetIds)
         tracks.last().category = if (drums) "鼓組" else "鋼琴"
-        if (!drums) NativeEngine.selectFontPreset(channel, 0, 0, 0)
+        configureTrackSynth(tracks.last())
         changed()
         return true
     }
@@ -1940,7 +1949,7 @@ class LoopController(context: Context) {
         inputTargetIds.clear()
         inputTargetIds += id
         releaseDepartedInputs(previous, inputTargetIds)
-        NativeEngine.selectFontPreset(channel, fontIndexes[track.fontId] ?: 0, track.bank, track.program)
+        configureTrackSynth(track)
         changed()
         return true
     }
@@ -1963,10 +1972,33 @@ class LoopController(context: Context) {
         changed()
     }
 
+    /** Stop recorded voices only; never release held live input or finalize recording. */
+    private fun silencePlayback(track: Track) {
+        if (track.isAudio) return
+        val channel = track.playbackChannel
+        NativeEngine.midi(NativeEngine.CONTROLLER, channel, 64, 0)
+        NativeEngine.midi(NativeEngine.CONTROLLER, channel, 120, 0)
+        NativeEngine.midi(NativeEngine.CONTROLLER, channel, 11, 127)
+        keysDown.remove(channel)
+        keyVelocities.remove(channel)
+        track.playbackHeldVelocities.clear()
+    }
+
     private fun silenceInaudibleTracks() {
         val anySolo = tracks.any { it.solo }
-        tracks.filter { it.muted || (anySolo && !it.solo) }.forEach {
-            releaseLiveTrack(it.id)
+        val length = LoopMath.loopTicks(bars, beatsPerBar, beatUnit)
+        val position = absoluteTick % length
+        tracks.filterNot { it.isAudio }.forEach { track ->
+            if (track.muted || (anySolo && !track.solo)) silencePlayback(track)
+            else if (playing) {
+                // Restore the recorded expression at the current phase, not a live CC11 value.
+                val expression = track.events.filter {
+                    it.type == NativeEngine.CONTROLLER && it.note == 11
+                }
+                val value = expression.lastOrNull { it.tick <= position }?.velocity
+                    ?: expression.lastOrNull()?.velocity ?: 127
+                NativeEngine.midi(NativeEngine.CONTROLLER, track.playbackChannel, 11, value)
+            }
         }
     }
 
@@ -2017,7 +2049,7 @@ class LoopController(context: Context) {
             track.category = GmCategories.names[GmCategories.family(program)]
             track.name = GmPrograms.names[program.coerceIn(0, 127)]
         }
-        NativeEngine.selectFontPreset(track.channel, fontIndexes[track.fontId] ?: 0, bank, program)
+        configureTrackSynth(track)
         changed()
     }
     @Synchronized fun setCategory(category: String) {
@@ -2038,7 +2070,7 @@ class LoopController(context: Context) {
         track.program = program.coerceIn(0, 127)
         track.name = InstrumentNaming.clean(presetName).ifBlank { category }
         track.category = category
-        NativeEngine.selectFontPreset(track.channel, fontIndexes[fontId] ?: 0, track.bank, track.program)
+        configureTrackSynth(track)
         changed()
     }
 
@@ -2060,7 +2092,7 @@ class LoopController(context: Context) {
         releaseLiveTrack(t.id)
         t.fontId = fontId
         recoverInstrumentName(t)
-        NativeEngine.selectFontPreset(t.channel, fontIndexes[fontId] ?: 0, t.bank, t.program)
+        configureTrackSynth(t)
         changed()
     }
     @Synchronized fun replaceFont(oldId: String, replacementId: String = "gm") {
@@ -2083,18 +2115,17 @@ class LoopController(context: Context) {
         refreshPrograms()
         if (repaired) changed() else publish()
     }
-    @Synchronized fun refreshPrograms() {
-        for (t in tracks) {
-            if (t.isAudio) continue
-            NativeEngine.selectFontPreset(
-                t.channel, fontIndexes[t.fontId] ?: 0,
-                t.bank, t.program
-            )
-            NativeEngine.midi(NativeEngine.CONTROLLER, t.channel, 7, t.volume)
-            // Expression is an independent persistent gain controller.
-            // Keep it at full volume unless the user explicitly routes CC11.
-            NativeEngine.midi(NativeEngine.CONTROLLER, t.channel, 11, 127)
+    private fun configureTrackSynth(t: Track) {
+        if (t.isAudio) return
+        for (channel in listOf(t.channel, t.playbackChannel)) {
+            NativeEngine.selectFontPreset(channel, fontIndexes[t.fontId] ?: 0, t.bank, t.program)
+            NativeEngine.midi(NativeEngine.CONTROLLER, channel, 7, t.volume)
+            NativeEngine.midi(NativeEngine.CONTROLLER, channel, 11, 127)
         }
+    }
+
+    @Synchronized fun refreshPrograms() {
+        tracks.forEach(::configureTrackSynth)
     }
 
     /** Only tracks still bearing an auto-generated title are updated when their
