@@ -15,6 +15,7 @@ kotlin {
     sourceSets.named("main") {
         kotlin.srcDir("../app/src/main/java")
         kotlin.include("tw/idv/christorng/liveperformer/PortableLoop.kt")
+        kotlin.include("tw/idv/christorng/liveperformer/OneDriveProjects.kt")
         kotlin.include("tw/idv/christorng/liveperformer/LoopMath.kt")
         kotlin.include("tw/idv/christorng/liveperformer/ArrangementPlan.kt")
         kotlin.include("tw/idv/christorng/liveperformer/desktop/**")

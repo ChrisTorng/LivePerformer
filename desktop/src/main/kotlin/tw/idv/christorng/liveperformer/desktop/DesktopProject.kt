@@ -45,8 +45,10 @@ class DesktopProject(private val root: JSONObject, val source: File?) {
         require(source?.canonicalFile != file.canonicalFile)
         require(!file.exists()) { "請選擇尚不存在的新檔名" }
         val temp = Files.createTempFile(file.absoluteFile.parentFile.toPath(),".lvp-",".tmp")
+        val content=OneDriveProjects.ensureIdentity(root.toString())
+        root.put("projectId",OneDriveProjects.projectId(content))
         try {
-            Files.writeString(temp,root.toString(2))
+            Files.writeString(temp,content)
             Files.move(temp,file.toPath())
         } finally { Files.deleteIfExists(temp) }
     }

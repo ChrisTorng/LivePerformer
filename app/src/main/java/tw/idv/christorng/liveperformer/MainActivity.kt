@@ -139,6 +139,8 @@ private fun PerformerScreen() {
     val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) }
     val looper = remember(context) { LoopController(context) }
     val projectStorage = remember(context) { ProjectStorage(context) }
+    val cloud = remember { OneDriveProjects() }
+    var showCloud by remember { mutableStateOf(false) }
     var projectSession by remember(projectStorage) { mutableStateOf(projectStorage.session()) }
     val loopState by looper.state.collectAsState()
     var lastMidiMessage by remember { mutableStateOf("MIDI —") }
@@ -396,6 +398,10 @@ private fun PerformerScreen() {
                 looper.markSavedIfUnchanged(content)
                 refreshProjectLibrary()
                 message = "已更新 " + saved.fileName
+                if (cloud.connected) scope.launch {
+                    try { withContext(Dispatchers.IO) { cloud.upload(saved.fileName, projectStorage.read(saved)) }; message = "已同步 " + saved.fileName }
+                    catch (e: Exception) { message = "本機已儲存；OneDrive 同步失敗：" + e.message }
+                }
                 if (continueLoad && !looper.needsSaveBeforeReplace()) {
                     val resume = pendingLoadAction
                     pendingLoadAction = null
@@ -812,6 +818,10 @@ private fun PerformerScreen() {
                         refreshProjectLibrary()
                         if (!saveAsTemplate) looper.markSavedIfUnchanged(content)
                         message = "已儲存 " + saved.fileName
+                        if (!saveAsTemplate && cloud.connected) scope.launch {
+                            try { withContext(Dispatchers.IO) { cloud.upload(saved.fileName, projectStorage.read(saved)) }; message = "已同步 " + saved.fileName }
+                            catch (e: Exception) { message = "本機已儲存；OneDrive 同步失敗：" + e.message }
+                        }
                         saveError = null
                         showSaveDialog = false
                         if (saveBeforeLoad && !looper.needsSaveBeforeReplace()) {
@@ -831,6 +841,17 @@ private fun PerformerScreen() {
                 saveBeforeLoad = false
             }) { Text("取消") } }
         )
+    }
+    if (showCloud) {
+        OneDriveDialog(cloud, settings.getString("oneDriveClientId", "") ?: "",
+            onClientId = { settings.edit().putString("oneDriveClientId", it).apply() },
+            onDismiss = { showCloud = false },
+            upload = { val entry = projectStorage.list(false).firstOrNull { it.fileName == projectSession.currentProject } ?: error("請先儲存專案")
+                entry.fileName to OneDriveProjects.ensureIdentity(projectStorage.read(entry)) },
+            download = { revision, content ->
+                projectStorage.importExternal(revision.displayName + ".lvp", content)
+                Unit
+            }, onDownloaded = { refreshProjectLibrary(); message = "雲端版本已加入本機專案，未替換目前演奏" })
     }
     if (showProjectLibrary) {
         val entries = remember(projectLibraryVersion) { projectStorage.list() }
@@ -1181,6 +1202,7 @@ private fun PerformerScreen() {
             ProjectKeySettings(loopState, looper)
             HorizontalDivider()
             Text("目前專案", style = MaterialTheme.typography.titleMedium)
+            OutlinedButton(onClick = { showCloud = true }) { Text("OneDrive 同步") }
             Text((projectSession.currentProject?.removeSuffix(ProjectStorage.PROJECT_EXTENSION)
                 ?: "未命名專案（尚未指定儲存檔案）") +
                 if (looper.needsSaveBeforeReplace()) " · 尚未儲存變更" else "")

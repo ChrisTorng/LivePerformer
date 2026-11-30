@@ -16,6 +16,10 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import tw.idv.christorng.liveperformer.OneDriveProjects
 import java.awt.FileDialog
 import java.io.File
 
@@ -43,6 +47,10 @@ private fun desktopApp() = application {
                 if(engine==null) Text("音訊啟動失敗："+result.exceptionOrNull()?.message)
                 else {
                     var project by remember { mutableStateOf(initial) }
+                    val cloud=remember { OneDriveProjects() }
+                    val scope=rememberCoroutineScope()
+                    var showCloud by remember { mutableStateOf(false) }
+                    var savedFile by remember { mutableStateOf<File?>(null) }
                     var selected by remember { mutableStateOf(0) }
                     var tick by remember { mutableStateOf(0) }
                     var status by remember { mutableStateOf("") }
@@ -71,16 +79,19 @@ private fun desktopApp() = application {
                                 check(!dirty) { "請先另存目前專案" }
                                 choose(FileDialog.LOAD)?.let { f ->
                                     val p=DesktopProject.open(f)
-                                    engine.setProject(p); project=p; selected=0
+                                    engine.setProject(p); project=p; selected=0; savedFile=f
                                 }
                             }}) { Text("開啟") }
                             Button(onClick={guarded {
                                 check(!engine.recording) { "請先完成錄製" }
                                 choose(FileDialog.SAVE)?.let { f ->
-                                    engine.saveCopy(if(f.extension.equals("lvp",true)) f else File(f.path+".lvp"))
-                                    dirty=false
+                                    val target=if(f.extension.equals("lvp",true)) f else File(f.path+".lvp")
+                                    engine.saveCopy(target)
+                                    savedFile=target; dirty=false
+                                    if(cloud.connected) scope.launch { try { withContext(Dispatchers.IO) { cloud.upload(target.name,target.readText()) } } catch(e:Exception) { error="本機已儲存；OneDrive 同步失敗："+e.message } }
                                 }
                             }}) { Text("另存") }
+                            Button(onClick={showCloud=true}) { Text("OneDrive") }
                             Button(onClick={guarded { engine.start(false) }}) { Text("播放") }
                             Button(onClick={guarded { engine.start(true); dirty=true }}) { Text("錄一輪") }
                             Button(onClick={engine.stop()}) { Text("停止") }
@@ -123,6 +134,14 @@ private fun desktopApp() = application {
                         Text(status+if(dirty) "  |  未另存" else "")
                         Text("FluidSynth / WASAPI ｜ MIDI 循環演奏")
                     }
+                    if(showCloud) DesktopCloudDialog(cloud, onDismiss={showCloud=false}, upload={
+                        val f=savedFile ?: error("請先另存專案")
+                        f.name to OneDriveProjects.ensureIdentity(f.readText())
+                    }, download={ revision,content ->
+                        val target=File(DesktopStorage.projects,revision.fileName)
+                        if(!target.exists()) java.nio.file.Files.writeString(target.toPath(),content,java.nio.file.StandardOpenOption.CREATE_NEW)
+                        else check(target.readText()==content) { "本機已有不同內容的版本" }
+                    })
                     error?.let { msg -> AlertDialog(onDismissRequest={error=null},title={Text("LivePerformer")},text={Text(msg)},confirmButton={TextButton(onClick={error=null}) { Text("確定") }}) }
                 }
             }

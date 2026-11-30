@@ -136,7 +136,7 @@ class ProjectStorage(context: Context) {
     }
 
     fun saveAsProject(name: String, json: String): Entry {
-        val saved = save(name, false, withProjectMetadata(json))
+        val saved = save(name, false, OneDriveProjects.ensureIdentity(withProjectMetadata(json), java.util.UUID.randomUUID().toString()))
         activate(saved)
         return saved
     }
@@ -146,8 +146,9 @@ class ProjectStorage(context: Context) {
 
     fun updateCurrent(json: String): Entry {
         val name = session().currentProject ?: error("目前沒有可更新的專案，請先另存新檔")
+        val old = JSONObject(pathOf(name).readText()).optString("projectId").takeIf { it.isNotBlank() }
         val saved = save(name.removeSuffix(PROJECT_EXTENSION), false,
-            withProjectMetadata(json), overwrite = true)
+            OneDriveProjects.ensureIdentity(withProjectMetadata(json), old), overwrite = true)
         activate(saved)
         return saved
     }
@@ -164,7 +165,7 @@ class ProjectStorage(context: Context) {
         for (index in 0..9999) {
             val candidate = if (index == 0) cleanName else "$cleanName ($index)"
             if (!pathOf(candidate + extension).exists()) {
-                return save(candidate, isTemplate, json)
+                return save(candidate, isTemplate, if (isTemplate) json else OneDriveProjects.ensureIdentity(json))
             }
         }
         error("專案檔名已使用過多次，無法自動新增")
