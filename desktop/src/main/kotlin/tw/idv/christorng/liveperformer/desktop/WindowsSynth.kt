@@ -12,7 +12,9 @@ class WindowsSynth : AutoCloseable {
         check(!isOpen)
         val dir = File(WindowsSynth::class.java.protectionDomain.codeSource.location.toURI()).parentFile
         val assets = File(System.getProperty("liveperformer.native.dir",dir.absolutePath))
-        System.load(File(assets,"liveperformer_windows.dll").absolutePath)
+        val library=File(assets,"liveperformer_windows.dll")
+        require(library.isFile) { "找不到原生音訊 DLL：$library" }
+        System.load(library.absolutePath)
         val font = File(assets,"GeneralUser-GS.sf2")
         require(font.isFile) { "找不到 GeneralUser-GS.sf2" }
         handle = create(font.absolutePath.toByteArray(StandardCharsets.UTF_8),48000,128,audio)

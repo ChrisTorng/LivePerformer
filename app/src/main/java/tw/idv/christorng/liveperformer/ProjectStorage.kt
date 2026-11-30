@@ -175,7 +175,8 @@ class ProjectStorage(context: Context) {
         for (index in 0..9999) {
             val candidate = if (index == 0) cleanName else "$cleanName ($index)"
             if (!pathOf(candidate + extension).exists()) {
-                return save(candidate, isTemplate, if (isTemplate) json else OneDriveProjects.ensureIdentity(json))
+                // Preserve imported bytes exactly. Assign a durable identity on explicit save or first cloud upload.
+                return save(candidate, isTemplate, json)
             }
         }
         error("專案檔名已使用過多次，無法自動新增")

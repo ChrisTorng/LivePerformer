@@ -1,0 +1,80 @@
+name: Verified cross-platform release
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish-pair:
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+      - name: Confirm exact tested source tree
+        run: |
+          set -euo pipefail
+          git fetch origin "$HEAD_SHA"
+          if [ "$(git rev-parse "$HEAD_SHA^{tree}")" != "$(git rev-parse "$MERGE_SHA^{tree}")" ]; then
+            echo "::notice::Merged tree differs from the PR head; use main's regular build and release workflows."
+            echo "MATCHED_TREE=false" >> "$GITHUB_ENV"
+          else
+            echo "MATCHED_TREE=true" >> "$GITHUB_ENV"
+          fi
+      - name: Locate successful matching Android and Windows runs
+        if: env.MATCHED_TREE == 'true'
+        run: |
+          set -euo pipefail
+          runs="$(gh api "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100")"
+          android="$(jq -r '[.workflow_runs[] | select(.name == "Android CI" and .conclusion == "success")] | sort_by(.run_number) | last | .id // empty' <<< "$runs")"
+          windows="$(jq -r '[.workflow_runs[] | select(.name == "Windows desktop" and .conclusion == "success")] | sort_by(.run_number) | last | .id // empty' <<< "$runs")"
+          if [ -z "$android" ] || [ -z "$windows" ]; then
+            echo "::notice::No matching pair of successful PR builds; skip paired release."
+            echo "MATCHED_BUILDS=false" >> "$GITHUB_ENV"
+          else
+            echo "MATCHED_BUILDS=true" >> "$GITHUB_ENV"
+            echo "ANDROID_RUN=$android" >> "$GITHUB_ENV"
+            echo "WINDOWS_RUN=$windows" >> "$GITHUB_ENV"
+          fi
+      - name: Download and verify both build products
+        if: env.MATCHED_BUILDS == 'true'
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
+          test -n "$version"
+          mkdir -p release-pair
+          gh run download "$ANDROID_RUN" --repo "$REPO" --name "LivePerformer-v$version-optimized-apk" --dir release-pair
+          gh run download "$WINDOWS_RUN" --repo "$REPO" --name LivePerformer-Windows-x64 --dir release-pair
+          cd release-pair
+          test -s "LivePerformer-v$version.apk"
+          test -s LivePerformer-Windows-x64.zip
+          sha256sum -c LivePerformer-Windows-x64.zip.sha256
+          unzip -t "LivePerformer-v$version.apk"
+          unzip -t LivePerformer-Windows-x64.zip
+          zip -q "LivePerformer-v$version.zip" "LivePerformer-v$version.apk"
+          sha256sum "LivePerformer-v$version.apk" > "LivePerformer-v$version.sha256"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Publish both verified downloads together
+        if: env.MATCHED_BUILDS == 'true'
+        run: |
+          set -euo pipefail
+          tag="v$VERSION-cross-platform-dev"
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            echo "::error::Paired release tag already exists; bump app version rather than overwrite a verified release."
+            exit 1
+          fi
+          gh release create "$tag" --repo "$REPO" --target "$MERGE_SHA" --prerelease \
+            --title "LivePerformer v$VERSION Windows + Android (development)" \
+            --notes "Both platform PR builds passed. Windows includes a portable EXE, runtime, FluidSynth and native render self-test. Android retains the development signing key. Physical-device and OneDrive end-to-end validation are still required. Source: $MERGE_SHA; Android run $ANDROID_RUN; Windows run $WINDOWS_RUN." \
+            release-pair/LivePerformer-Windows-x64.zip release-pair/LivePerformer-Windows-x64.zip.sha256 \
+            "release-pair/LivePerformer-v$VERSION.apk" "release-pair/LivePerformer-v$VERSION.zip" "release-pair/LivePerformer-v$VERSION.sha256"
+          gh release view "$tag" --repo "$REPO" --json url,assets --jq '{url,assets:[.assets[]|{name,size,url}]}'
