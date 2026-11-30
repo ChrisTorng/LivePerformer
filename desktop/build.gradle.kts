@@ -9,6 +9,7 @@ dependencies {
     implementation(compose.desktop.currentOs)
     implementation(compose.material)
     implementation("org.json:json:20240303")
+    testImplementation("junit:junit:4.13.2")
 }
 kotlin {
     jvmToolchain(17)
@@ -19,6 +20,12 @@ kotlin {
         kotlin.include("tw/idv/christorng/liveperformer/LoopMath.kt")
         kotlin.include("tw/idv/christorng/liveperformer/ArrangementPlan.kt")
         kotlin.include("tw/idv/christorng/liveperformer/desktop/**")
+    }
+    sourceSets.named("test") {
+        kotlin.srcDir("../app/src/test/java")
+        kotlin.include("tw/idv/christorng/liveperformer/ArrangementPlanTest.kt")
+        kotlin.include("tw/idv/christorng/liveperformer/PortableLoopTest.kt")
+        kotlin.include("tw/idv/christorng/liveperformer/OneDriveProjectsTest.kt")
     }
 }
 application { mainClass.set("tw.idv.christorng.liveperformer.desktop.DesktopMainKt") }

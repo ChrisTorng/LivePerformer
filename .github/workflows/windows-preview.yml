@@ -2,7 +2,9 @@ name: Windows desktop
 on:
   push:
     branches: [main]
-    paths: ['desktop/**', 'app/src/main/java/tw/idv/christorng/liveperformer/PortableLoop.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/LoopMath.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/ArrangementPlan.kt', '.github/workflows/windows-preview.yml']
+    paths: ['desktop/**', 'app/src/main/java/tw/idv/christorng/liveperformer/PortableLoop.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/LoopMath.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/ArrangementPlan.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/OneDriveProjects.kt', 'app/build.gradle.kts', '.github/workflows/windows-preview.yml']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
@@ -20,7 +22,7 @@ jobs:
           gradle-version: '8.12.1'
       - name: Install native FluidSynth
         shell: pwsh
-        run: vcpkg install fluidsynth:x64-windows
+        run: vcpkg install 'fluidsynth[sndfile]:x64-windows'
       - name: Build native WASAPI adapter
         shell: pwsh
         run: |
@@ -43,11 +45,13 @@ jobs:
           jpackage --type app-image --name LivePerformer --input $lib --main-jar LivePerformer-desktop.jar --main-class tw.idv.christorng.liveperformer.desktop.DesktopMainKt --dest desktop/build/package --add-modules ALL-MODULE-PATH
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $app = 'desktop/build/package/LivePerformer'
+          Copy-Item "$bin/*.dll" "$app/app" -Force
           Copy-Item "$bin/*.dll" $app -Force
           $vswhere = "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe"
           $vs = & $vswhere -latest -products '*' -property installationPath
           $crt = Get-ChildItem "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
           if (!$crt) { throw 'Visual C++ runtime redistributable not found' }
+          Copy-Item "$($crt.FullName)/*.dll" "$app/app" -Force
           Copy-Item "$($crt.FullName)/*.dll" $app -Force
           Set-Content "$app/BUILD-COMMIT.txt" $env:GITHUB_SHA -Encoding ascii
           $licenses = "$app/licenses"
