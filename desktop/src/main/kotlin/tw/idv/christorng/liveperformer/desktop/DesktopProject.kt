@@ -5,7 +5,6 @@ import org.json.JSONArray
 import tw.idv.christorng.liveperformer.*
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /** Preserve all v1 fields (including audio payloads, mapping rules and template provenance).
  * Preview never writes a v2 file, or overwrites its input file.

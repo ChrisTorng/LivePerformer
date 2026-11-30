@@ -22,10 +22,7 @@ object PortableLoop {
                 if (at > previous && at <= current) result.add(at to event)
             }
         }
-        return result.sortedWith(compareBy<Pair<Long, PortableMidiEvent>> { it.first }.thenBy {
-            val e = it.second
-            if (e.type == 1 || e.type == 0 && e.b == 0) 0 else if (e.type == 2) 1 else 2
-        })
+        return result.sortedBy { it.first }
     }
 
     /** Ensure a replacement take cannot leave held notes across the boundary. */

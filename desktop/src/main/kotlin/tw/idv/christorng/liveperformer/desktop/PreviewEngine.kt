@@ -14,6 +14,7 @@ class PreviewEngine(initial: DesktopProject): AutoCloseable {
     private var transmitter: Transmitter? = null
     private var project = initial
     private var selected = 0
+    private var clips = readClips(initial)
     private var epoch = 0L
     private var previous = -1L
     private var captureTrack: Int? = null
@@ -40,6 +41,7 @@ class PreviewEngine(initial: DesktopProject): AutoCloseable {
         } catch (e: Exception) { close(); throw e }
     }
     private fun channel(synth: Synthesizer, i: Int): MidiChannel = synth.channels[project.track(i).getInt("channel")]
+    private fun readClips(p: DesktopProject) = MutableList(p.tracks.length()) { i -> if(p.midi(i)) p.events(i) else emptyList() }
     private fun configure() {
         for (i in 0 until project.tracks.length()) if(project.midi(i)) {
             val t = project.track(i)
@@ -57,7 +59,8 @@ class PreviewEngine(initial: DesktopProject): AutoCloseable {
     @Synchronized fun setProject(p: DesktopProject) {
         stop()
         silence(live); owners.clear()
-        project=p; selected=0
+        val loaded=readClips(p)
+        project=p; clips=loaded; selected=0
         configure()
     }
     @Synchronized fun select(i: Int) {
@@ -65,10 +68,11 @@ class PreviewEngine(initial: DesktopProject): AutoCloseable {
         // Releases remain addressed to the track which received the original NoteOn.
         selected=i
     }
-    @Synchronized fun snapshotEvents(i: Int): List<PortableMidiEvent> = project.events(i)
+    @Synchronized fun snapshotEvents(i: Int): List<PortableMidiEvent> = clips[i].toList()
     @Synchronized fun replaceEvents(i: Int, events: List<PortableMidiEvent>) {
         require(!playing)
         project.replace(i,events)
+        clips[i]=events.sortedBy { it.tick }
     }
     @Synchronized fun saveCopy(file: java.io.File) { project.saveCopy(file) }
     private fun nowTick(): Long =
@@ -104,18 +108,21 @@ class PreviewEngine(initial: DesktopProject): AutoCloseable {
         val at=nowTick()
         if(at-previous>project.length) { stop(); status="時鐘中斷，已停止"; return }
         val cap=captureTrack
+        var replaced: Int? = null
         if(cap!=null && at>=project.length) {
             // Old clip remains unchanged when no note was played.
             if(take.any { it.type==0 && it.b>0 }) {
-                project.replace(cap,PortableLoop.closeTake(take,project.length))
+                val clip=PortableLoop.closeTake(take,project.length)
+                project.replace(cap,clip)
+                clips[cap]=clip
+                replaced=cap
             }
             captureTrack=null; recording=false; status="錄製完成，循環播放"
-            // Do not replay the new clip's first pass retroactively.
-            previous=maxOf(previous,project.length.toLong()-1)
         }
         for(i in 0 until project.tracks.length()) {
             if(!project.midi(i) || !audible(i) || i==captureTrack && take.any { it.type==0 && it.b>0 }) continue
-            PortableLoop.eventsBetween(project.events(i),project.length,previous,at).forEach { (_,e) -> dispatch(playback,i,e) }
+            val from=if(i==replaced) maxOf(previous,project.length.toLong()-1) else previous
+            PortableLoop.eventsBetween(clips[i],project.length,from,at).forEach { (_,e) -> dispatch(playback,i,e) }
         }
         previous=at; tick=(at%project.length).toInt()
     }

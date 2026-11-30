@@ -23,7 +23,7 @@ class DesktopWindow: JFrame("LivePerformer — Windows MIDI 預覽版") {
     private val midi=JComboBox(engine.devices().toTypedArray())
     private var dirty=false
     private val refresh=Timer(80) {
-        status.text=engine.status+"  |  "+project.bpm+" BPM  |  "+project.bars+" 小節"+if(dirty) "  |  未另存" else ""
+        status.text=engine.status+"  |  "+project.bpm+" BPM  |  "+project.bars+" 小節"+(if(dirty) "  |  未另存" else "")
         roll.repaint()
     }
     init {

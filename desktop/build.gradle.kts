@@ -6,7 +6,7 @@ repositories { mavenCentral() }
 dependencies { implementation("org.json:json:20240303") }
 kotlin {
     jvmToolchain(17)
-    sourceSets.main {
+    sourceSets.named("main") {
         kotlin.srcDir("../app/src/main/java")
         kotlin.include("tw/idv/christorng/liveperformer/PortableLoop.kt")
         kotlin.include("tw/idv/christorng/liveperformer/LoopMath.kt")
