@@ -56,7 +56,7 @@ jobs:
             $copyright = Join-Path $_.FullName 'copyright'
             if (Test-Path $copyright) { Copy-Item $copyright (Join-Path $licenses ($_.Name + '.txt')) }
           }
-          curl.exe -fL --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/LICENSE -o "$licenses/GeneralUser-GS.txt"
+          curl.exe -fL --retry 3 https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/documentation/LICENSE.txt -o "$licenses/GeneralUser-GS.txt"
           if ($LASTEXITCODE -ne 0) { throw 'GeneralUser license download failed' }
           Compress-Archive -Path $app -DestinationPath desktop/build/LivePerformer-Windows-x64.zip
           $zip = 'desktop/build/LivePerformer-Windows-x64.zip'
