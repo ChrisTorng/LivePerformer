@@ -10,7 +10,7 @@ import java.nio.file.Files
  * The v1 codec never writes a v2 file or overwrites its input file.
  */
 class DesktopProject(private val root: JSONObject, val source: File?) {
-    val bpm = root.optInt("bpm",120)
+    val bpm get() = root.optInt("bpm",120)
     val bars = root.optInt("bars",2)
     val beats = root.optInt("beatsPerBar",4)
     val unit = root.optInt("beatUnit",4)
@@ -23,6 +23,33 @@ class DesktopProject(private val root: JSONObject, val source: File?) {
         require((0 until tracks.length()).map { tracks.getJSONObject(it).getInt("id") }.distinct().size == tracks.length())
         require((0 until tracks.length()).map { tracks.getJSONObject(it).getInt("channel") }.distinct().size == tracks.length())
         for (i in 0 until tracks.length()) require(track(i).getInt("channel") in -8..15)
+    }
+    fun setTempo(value:Int) { require(value in 40..240); root.put("bpm",value) }
+    fun setTargets(indices:Set<Int>) { root.put("inputTargetIds",JSONArray(indices.map { track(it).getInt("id") })) }
+    fun setSelected(i:Int) {
+        if(i in 0 until tracks.length()) {
+            val id=track(i).getInt("id")
+            root.put("selectedId",id).put("inputTargetIds",JSONArray(listOf(id)))
+        }
+    }
+    fun addInstrument(program:Int,drums:Boolean):Int {
+        require(program in 0..127)
+        val used=(0 until tracks.length()).map { track(it).getInt("channel") }.toSet()
+        val channel=if(drums) 9 else (0..15).firstOrNull { it!=9 && it !in used } ?: error("MIDI 音軌已滿")
+        require(channel !in used) { "已有鼓組音軌" }
+        val id=maxOf(root.optInt("nextId",1),(0 until tracks.length()).maxOfOrNull { track(it).getInt("id")+1 } ?: 1)
+        val index=tracks.length()
+        tracks.put(JSONObject().put("id",id).put("channel",channel).put("name",if(drums)"鼓組" else GmPrograms.names[program])
+            .put("program",program).put("bank",if(drums)128 else 0).put("fontId","gm").put("volume",100).put("events",JSONArray()))
+        root.put("nextId",id+1)
+        return index
+    }
+    fun removeTrack(i:Int) {
+        val id=track(i).getInt("id")
+        tracks.remove(i)
+        root.optJSONArray("midiRoutes")?.let { routes ->
+            for(j in routes.length()-1 downTo 0) if(routes.optJSONObject(j)?.optInt("trackId")==id) routes.remove(j)
+        }
     }
     fun track(i: Int) = tracks.getJSONObject(i)
     fun midi(i: Int) = track(i).getInt("channel") >= 0

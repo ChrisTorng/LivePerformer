@@ -20,6 +20,8 @@ class WindowsSynth : AutoCloseable {
         handle = create(font.absolutePath.toByteArray(StandardCharsets.UTF_8),48000,128,audio)
         check(isOpen) { "無法啟動 FluidSynth WASAPI 音訊" }
     }
+    fun gain(value:Float) { check(isOpen); setGain(handle,value.coerceIn(0f,1.5f)) }
+    private external fun setGain(handle:Long,value:Float)
     fun channel(index: Int): Channel {
         require(index in 0..31)
         return Channel(index)
