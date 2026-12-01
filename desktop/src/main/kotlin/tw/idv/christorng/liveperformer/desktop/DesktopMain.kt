@@ -1,7 +1,5 @@
 package tw.idv.christorng.liveperformer.desktop
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +20,7 @@ import kotlinx.coroutines.withContext
 import tw.idv.christorng.liveperformer.OneDriveProjects
 import java.awt.FileDialog
 import java.io.File
+import tw.idv.christorng.liveperformer.GmPrograms
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "--self-test") {
@@ -41,111 +40,128 @@ private fun desktopApp() = application {
     val result=remember { runCatching { DesktopStorage.ensure(); DesktopEngine(initial) } }
     val engine=result.getOrNull()
     DisposableEffect(engine) { onDispose { engine?.close() } }
-    Window(onCloseRequest=::exitApplication,title="LivePerformer",state=rememberWindowState(width=1100.dp,height=650.dp)) {
-        MaterialTheme(colors=darkColors()) {
+    var dirty by remember { mutableStateOf(false) }
+    var askClose by remember { mutableStateOf(false) }
+    Window(onCloseRequest={if(dirty)askClose=true else exitApplication()},title="LivePerformer",
+        state=rememberWindowState(width=1200.dp,height=750.dp)) {
+        MaterialTheme(colors=darkColors(primary=Color(0xFF8BC8F5),background=Color(0xFF111827),surface=Color(0xFF1F2937))) {
             Surface(Modifier.fillMaxSize()) {
                 if(engine==null) Text("音訊啟動失敗："+result.exceptionOrNull()?.message)
                 else {
-                    var project by remember { mutableStateOf(initial) }
+                    var stage by remember { mutableStateOf(engine.stage()) }
                     val cloud=remember { OneDriveProjects() }
                     val scope=rememberCoroutineScope()
                     var showCloud by remember { mutableStateOf(false) }
+                    var projectMenu by remember { mutableStateOf(false) }
+                    var systemMenu by remember { mutableStateOf(false) }
                     var savedFile by remember { mutableStateOf<File?>(null) }
-                    var selected by remember { mutableStateOf(0) }
-                    var tick by remember { mutableStateOf(0) }
-                    var status by remember { mutableStateOf("") }
-                    var notes by remember { mutableStateOf(emptyList<tw.idv.christorng.liveperformer.PortableMidiEvent>()) }
                     var error by remember { mutableStateOf<String?>(null) }
-                    var dirty by remember { mutableStateOf(false) }
+                    var edit by remember { mutableStateOf<Pair<Int,String>?>(null) }
                     var devices by remember { mutableStateOf(engine.devices()) }
-                    var deviceMenu by remember { mutableStateOf(false) }
-                    fun guarded(block:()->Unit) { runCatching(block).onFailure { error=it.message ?: it.toString() } }
-                    fun choose(mode:Int):File? = FileDialog(window,if(mode==FileDialog.LOAD) "開啟專案" else "另存專案",mode).let {
+                    fun guarded(block:()->Unit) {
+                        runCatching { block();stage=engine.stage() }.onFailure { error=it.message ?: it.toString() }
+                    }
+                    fun choose(mode:Int):File? = FileDialog(window,if(mode==FileDialog.LOAD)"開啟專案" else "另存專案",mode).let {
                         it.directory=DesktopStorage.projects.absolutePath
                         it.isVisible=true
-                        val f=it.file?.let { name -> File(it.directory,name) }
-                        it.dispose(); f
+                        val f=it.file?.let { name->File(it.directory,name) }
+                        it.dispose();f
                     }
-                    LaunchedEffect(engine,project,selected) {
-                        while(true) {
-                            tick=engine.tick; status=engine.status
-                            notes=if(selected in 0 until project.tracks.length() && project.midi(selected)) engine.snapshotEvents(selected) else emptyList()
-                            delay(50)
-                        }
+                    fun open(f:File) = guarded {
+                        check(!dirty) { "請先另存目前專案" }
+                        engine.setProject(DesktopProject.open(f)); savedFile=f; projectMenu=false
                     }
-                    Column(Modifier.fillMaxSize().padding(12.dp)) {
-                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Button(onClick={guarded {
-                                check(!dirty) { "請先另存目前專案" }
-                                choose(FileDialog.LOAD)?.let { f ->
-                                    val p=DesktopProject.open(f)
-                                    engine.setProject(p); project=p; selected=0; savedFile=f
-                                }
-                            }}) { Text("開啟") }
-                            Button(onClick={guarded {
-                                check(!engine.recording) { "請先完成錄製" }
-                                choose(FileDialog.SAVE)?.let { f ->
-                                    val target=if(f.extension.equals("lvp",true)) f else File(f.path+".lvp")
-                                    engine.saveCopy(target)
-                                    savedFile=target; dirty=false
-                                    if(cloud.connected) scope.launch { try { withContext(Dispatchers.IO) { cloud.upload(target.name,target.readText()) } } catch(e:Exception) { error="本機已儲存；OneDrive 同步失敗："+e.message } }
-                                }
-                            }}) { Text("另存") }
-                            Button(onClick={showCloud=true}) { Text("OneDrive") }
-                            Button(onClick={guarded { engine.start(false) }}) { Text("播放") }
-                            Button(onClick={guarded { engine.start(true); dirty=true }}) { Text("錄一輪") }
-                            Button(onClick={engine.stop()}) { Text("停止") }
-                            Box {
-                                Button(onClick={devices=engine.devices();deviceMenu=true}) { Text("MIDI 裝置") }
-                                DropdownMenu(expanded=deviceMenu,onDismissRequest={deviceMenu=false}) {
-                                    devices.forEach { d -> DropdownMenuItem(onClick={deviceMenu=false;guarded { engine.connect(d) }}) { Text(d.name) } }
-                                }
+                    fun save() = guarded {
+                        check(!engine.recording) { "請先結束錄製" }
+                        choose(FileDialog.SAVE)?.let { f ->
+                            val target=if(f.extension.equals("lvp",true))f else File(f.path+".lvp")
+                            engine.saveCopy(target);savedFile=target;dirty=false;projectMenu=false
+                            if(cloud.connected)scope.launch {
+                                try { withContext(Dispatchers.IO){cloud.upload(target.name,target.readText())} }
+                                catch(e:Exception){error="本機已儲存；OneDrive 同步失敗："+e.message}
                             }
-                            Text("${project.bpm} BPM  |  ${project.bars} 小節")
                         }
-                        Row(Modifier.weight(1f).fillMaxWidth()) {
-                            Column(Modifier.width(210.dp).verticalScroll(rememberScrollState())) {
-                                for(i in 0 until project.tracks.length()) {
-                                    val t=project.track(i)
-                                    Surface(color=if(i==selected) MaterialTheme.colors.primary.copy(alpha=.35f) else MaterialTheme.colors.surface) {
-                                        Text(t.optString("name","樂器")+if(!project.midi(i)) "（音訊）" else "",Modifier.fillMaxWidth().clickable { guarded { engine.select(i);selected=i } }.padding(12.dp))
+                    }
+                    LaunchedEffect(engine) {
+                        while(true) { stage=engine.stage();delay(50) }
+                    }
+                    DesktopStage(stage,engine,::guarded,{dirty=true},{projectMenu=true},{devices=engine.devices();systemMenu=true},
+                        {i,kind->edit=i to kind},{edit=-1 to "add"},savedFile?.nameWithoutExtension?:"未命名專案",dirty)
+                    if(projectMenu) {
+                        var bpm by remember { mutableStateOf(stage.bpm.toString()) }
+                        var recent by remember { mutableStateOf(DesktopStorage.projects.listFiles().orEmpty().filter{it.extension.equals("lvp",true)}.sortedByDescending{it.lastModified()}.take(8)) }
+                        AlertDialog(onDismissRequest={projectMenu=false},title={Text("專案設定")},
+                            text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                                Text("目前專案："+(savedFile?.name?:"未命名"))
+                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick=::save){Text("另存新檔")}
+                                    OutlinedButton(onClick={guarded{choose(FileDialog.LOAD)?.let(::open)}}){Text("讀取")}
+                                    OutlinedButton(onClick={projectMenu=false;showCloud=true}){Text("OneDrive 同步")}
+                                }
+                                OutlinedButton(onClick={guarded{check(!dirty){"請先另存目前專案"};engine.setProject(DesktopProject.demo());savedFile=null;dirty=true;projectMenu=false}}){Text("新專案")}
+                                Divider()
+                                Text("拍速與小節")
+                                OutlinedTextField(bpm,{bpm=it},label={Text("BPM")},singleLine=true)
+                                TextButton(onClick={guarded{engine.setTempo(bpm.toInt());dirty=true}}){Text("套用拍速")}
+                                Text("${stage.beats}/${stage.unit} · ${stage.bars} 小節")
+                                Divider()
+                                Text("最近使用的專案")
+                                recent.forEach { f -> OutlinedButton(onClick={open(f)},modifier=Modifier.fillMaxWidth()){Text(f.name,maxLines=1)} }
+                            }},confirmButton={TextButton(onClick={projectMenu=false}){Text("關閉")}})
+                    }
+                    if(systemMenu) {
+                        AlertDialog(onDismissRequest={systemMenu=false},title={Text("系統設定")},
+                            text={Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                                Text("音訊：FluidSynth / WASAPI")
+                                Text("主音量")
+                                Slider(stage.gain,{v->guarded{engine.setMasterGain(v)}},valueRange=0f..1.5f)
+                                Divider()
+                                Text("MIDI 輸入裝置")
+                                OutlinedButton(onClick={devices=engine.devices()}){Text("重新掃描")}
+                                devices.forEach { d -> OutlinedButton(onClick={guarded{engine.connect(d)}},modifier=Modifier.fillMaxWidth()){Text(d.name)} }
+                                Text(stage.status)
+                            }},confirmButton={TextButton(onClick={systemMenu=false}){Text("關閉")}})
+                    }
+                    edit?.let { (i,kind) ->
+                        val track=stage.tracks.firstOrNull{it.index==i}
+                        var name by remember(i,kind){mutableStateOf(track?.name?:"")}
+                        var query by remember(i,kind){mutableStateOf("")}
+                        val instruments=kind=="add"||kind=="instrument"
+                        AlertDialog(onDismissRequest={edit=null},title={Text(when(kind){"add"->"新增樂器";"instrument"->"變更樂器";"rename"->"重新命名";"clear"->"清除錄製";else->"刪除音軌"})},
+                            text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())) {
+                                if(instruments) {
+                                    OutlinedTextField(query,{query=it},label={Text("搜尋 GM 樂器")},singleLine=true)
+                                    if(kind=="add")TextButton(onClick={guarded{engine.addInstrument(0,true);dirty=true;edit=null}}){Text("鼓組")}
+                                    GmPrograms.names.forEachIndexed { program,label ->
+                                        if(label.contains(query,true))TextButton(onClick={guarded{
+                                            if(kind=="add")engine.addInstrument(program)else engine.instrument(i,program)
+                                            dirty=true;edit=null
+                                        }}){Text(label)}
                                     }
-                                }
-                            }
-                            Canvas(Modifier.weight(1f).fillMaxHeight()) {
-                                val length=project.length.toFloat()
-                                val h=size.height/128f
-                                for(pitch in 0..127) drawLine(if(pitch%12==0) Color.DarkGray else Color(0xff303030),Offset(0f,pitch*h),Offset(size.width,pitch*h))
-                                val beats=project.bars*project.beats
-                                for(b in 0..beats) { val x=b*size.width/beats; drawLine(Color.Gray,Offset(x,0f),Offset(x,size.height)) }
-                                val held=mutableMapOf<Int,Int>()
-                                fun note(p:Int,start:Int,end:Int) {
-                                    drawRect(Color(0xff69b6e8),Offset(start/length*size.width,(127-p)*h),Size(((end-start)/length*size.width).coerceAtLeast(1f),h.coerceAtLeast(1f)))
-                                }
-                                notes.sortedBy { it.tick }.forEach { e ->
-                                    if(e.type==0 && e.b>0) held.put(e.a,e.tick)?.let { note(e.a,it,e.tick) }
-                                    else if(e.type==1 || e.type==0 && e.b==0) held.remove(e.a)?.let { note(e.a,it,e.tick) }
-                                }
-                                held.forEach { (p,s) -> note(p,s,project.length) }
-                                val x=tick/length*size.width
-                                drawLine(Color.White,Offset(x,0f),Offset(x,size.height),2f)
-                            }
-                        }
-                        Text(status+if(dirty) "  |  未另存" else "")
-                        Text("FluidSynth / WASAPI ｜ MIDI 循環演奏")
+                                } else if(kind=="rename") OutlinedTextField(name,{name=it},singleLine=true)
+                                else Text("確定要"+if(kind=="clear")"清除 "+(track?.name?:"")+" 的錄製？" else "刪除 "+(track?.name?:"")+"？")
+                            }},confirmButton={
+                                if(!instruments)TextButton(onClick={guarded {
+                                    when(kind){"rename"->engine.rename(i,name);"clear"->engine.replaceEvents(i,emptyList());"delete"->engine.removeTrack(i)}
+                                    dirty=true;edit=null
+                                }}){Text("確定")}
+                            },dismissButton={TextButton(onClick={edit=null}){Text("取消")}})
                     }
-                    if(showCloud) DesktopCloudDialog(cloud, onDismiss={showCloud=false}, upload={
-                        val f=savedFile ?: error("請先另存專案")
+                    if(showCloud) DesktopCloudDialog(cloud,onDismiss={showCloud=false},upload={
+                        val f=savedFile?:error("請先另存專案")
                         val content=f.readText()
-                        check(runCatching { OneDriveProjects.projectId(content) }.isSuccess) { "舊專案請先另存以建立同步識別碼" }
+                        check(runCatching{OneDriveProjects.projectId(content)}.isSuccess){"舊專案請先另存以建立同步識別碼"}
                         f.name to content
-                    }, download={ revision,content ->
+                    },download={revision,content->
                         val safeName=revision.displayName.replace(Regex("[^\\p{L}\\p{N} _.-]"),"_").take(60).trim(' ','.')
                         val target=File(DesktopStorage.projects,safeName+" ("+revision.digest.take(12)+").lvp")
-                        if(!target.exists()) java.nio.file.Files.writeString(target.toPath(),content,java.nio.file.StandardOpenOption.CREATE_NEW)
-                        else check(target.readText()==content) { "本機已有不同內容的版本" }
+                        if(!target.exists())java.nio.file.Files.writeString(target.toPath(),content,java.nio.file.StandardOpenOption.CREATE_NEW)
+                        else check(target.readText()==content){"本機已有不同內容的版本"}
                     })
-                    error?.let { msg -> AlertDialog(onDismissRequest={error=null},title={Text("LivePerformer")},text={Text(msg)},confirmButton={TextButton(onClick={error=null}) { Text("確定") }}) }
+                    error?.let { msg->AlertDialog(onDismissRequest={error=null},title={Text("LivePerformer")},text={Text(msg)},confirmButton={TextButton(onClick={error=null}){Text("確定")}}) }
+                    if(askClose)AlertDialog(onDismissRequest={askClose=false},title={Text("尚未儲存")},
+                        text={Text("確定放棄目前未儲存的變更？")},confirmButton={TextButton(onClick={exitApplication()}){Text("放棄")}},
+                        dismissButton={TextButton(onClick={askClose=false}){Text("取消")}})
                 }
             }
         }
