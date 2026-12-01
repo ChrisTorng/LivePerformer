@@ -214,8 +214,11 @@ fun DesktopStage(
         }
         if(mode!=2) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val octaves=if(mode==1) 7 else (maxWidth.value/160).toInt().coerceIn(2,6)
-                val first=if(mode==1)24 else base.coerceAtMost(120-octaves*12)
+                val pitches=state.notes.keys+state.tracks.filter{it.index in state.targets}.flatMap{t->t.events.filter{it.type==0 && it.b>0}.map{it.a}}
+                val lo=((pitches.minOrNull()?:base)/12*12).coerceIn(0,108)
+                val hi=((pitches.maxOrNull()?:base+23)/12*12+12).coerceAtMost(120)
+                val octaves=if(mode==1)((hi-lo)/12).coerceIn(2,10) else (maxWidth.value/160).toInt().coerceIn(2,6)
+                val first=if(mode==1)lo.coerceAtMost(120-octaves*12) else base.coerceAtMost(120-octaves*12)
                 StageKeyboard(first,octaves,state.notes,mode==1,Modifier.fillMaxWidth().height(if(mode==1)44.dp else 112.dp)) { note,on ->
                     action { engine.accept(16,if(on)ShortMessage.NOTE_ON else ShortMessage.NOTE_OFF,note,if(on)100 else 0) }
                 }

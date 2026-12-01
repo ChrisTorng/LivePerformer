@@ -14,7 +14,7 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
     private var input: MidiDevice? = null
     private var transmitter: Transmitter? = null
     private var project = initial
-    private var selected = 0
+    private var selected = initial.selectedIndex()
     private var clips = readClips(initial)
     private var epoch = 0L
     private var previous = -1L
@@ -22,7 +22,7 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
     private var captureStart = 0L
     private var take = mutableListOf<PortableMidiEvent>()
     private val owners = mutableMapOf<Pair<Int,Int>,Set<Int>>()
-    private val targets = mutableSetOf<Int>().apply { if(initial.tracks.length()>0 && initial.midi(0)) add(0) }
+    private val targets = initial.inputIndices().toMutableSet()
     private val velocities = mutableMapOf<Pair<Int,Int>,Int>()
     @Volatile var armed = false
         private set
@@ -39,7 +39,7 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
         val rows=(0 until project.tracks.length()).map { i ->
             val t=project.track(i)
             TrackState(i,t.getInt("id"),t.optString("name","樂器"),t.getInt("channel"),t.optInt("program"),
-                t.optString("fontId","gm"),t.optInt("volume",100),t.optBoolean("muted"),t.optBoolean("solo"),clips[i].toList())
+                t.optString("fontId","gm"),t.optInt("volume",100),t.optBoolean("muted"),t.optBoolean("solo"),clips[i])
         }
         val notes=velocities.entries.groupBy { it.key.second }.mapValues { (_,v)->v.maxOf { it.value } }
         return StageState(selected,targets.toSet(),rows,notes,project.bpm,project.bars,project.beats,project.unit,project.length,
@@ -103,6 +103,7 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
         selected=i.coerceAtMost(project.tracks.length()-1)
         targets.clear()
         if(selected>=0 && project.midi(selected)) targets.add(selected)
+        project.setSelected(selected)
         project.setTargets(targets)
     }
     @Synchronized fun setTempo(bpm:Int) {
@@ -113,7 +114,10 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
     @Synchronized fun recordToggle() {
         if(recording || armed) {
             armed=false
-            if(recording) finishCapture()
+            if(recording) {
+                captureTrack?.let { channel(playback,it).allSoundsOff() }
+                finishCapture((nowTick()-captureStart).coerceIn(0L,project.length.toLong()-1).toInt())
+            }
             status=if(playing) "循環播放" else "停止"
         } else {
             require(selected in 0 until project.tracks.length() && project.midi(selected)) { "請選擇 MIDI 音軌" }
@@ -121,10 +125,11 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
             status=if(playing) "下一輪開始錄製" else "待錄"
         }
     }
-    private fun finishCapture() {
+    private fun finishCapture(endTick:Int=project.length-1) {
         val i=captureTrack
         if(i!=null && take.any { it.type==0 && it.b>0 }) {
-            val clip=PortableLoop.closeTake(take,project.length)
+            val last=maxOf(endTick,take.maxOfOrNull { it.tick } ?: 0).coerceIn(0,project.length-1)
+            val clip=PortableLoop.closeTake(take,last+1)
             project.replace(i,clip); clips[i]=clip
         }
         take.clear(); captureTrack=null; recording=false
@@ -168,9 +173,8 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
         stop()
         silence(live); owners.clear(); velocities.clear()
         val loaded=readClips(p)
-        project=p; clips=loaded; selected=if(p.tracks.length()>0) 0 else -1
-        targets.clear(); velocities.clear()
-        if(selected>=0 && p.midi(selected)) targets.add(selected)
+        project=p; clips=loaded; selected=p.selectedIndex()
+        targets.clear(); targets.addAll(p.inputIndices()); velocities.clear()
         configure()
     }
     @Synchronized fun select(i: Int) {
@@ -188,6 +192,7 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
         clips[i]=events.sortedBy { it.tick }
     }
     @Synchronized fun saveCopy(file: java.io.File) { project.saveCopy(file) }
+    @Synchronized fun saveUpdate(file:java.io.File,expectedDigest:String):String = project.saveUpdate(file,expectedDigest)
     private fun nowTick(): Long =
         ((System.nanoTime()-epoch).coerceAtLeast(0)* (project.bpm / 60e9) * LoopMath.PPQ).toLong()
     @Synchronized fun start(record: Boolean) {
@@ -200,7 +205,9 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
         advance()
     }
     @Synchronized fun stop() {
-        playing=false; armed=false; finishCapture()
+        if(playing && recording) finishCapture((nowTick()-captureStart).coerceIn(0L,project.length.toLong()-1).toInt())
+        else finishCapture()
+        playing=false; armed=false
         if(synth.isOpen) silence(playback)
         tick=0; status="停止"
     }
@@ -266,6 +273,7 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
     }
     @Synchronized fun accept(sourceChannel: Int, command: Int, a: Int, b: Int) {
         if(a !in 0..127 || b !in 0..127) return
+        if(playing) advance()
         val key=sourceChannel to a
         val on=command==ShortMessage.NOTE_ON && b>0
         val off=command==ShortMessage.NOTE_OFF || command==ShortMessage.NOTE_ON && b==0

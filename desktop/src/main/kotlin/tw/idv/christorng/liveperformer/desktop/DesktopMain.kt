@@ -55,6 +55,7 @@ private fun desktopApp() = application {
                     var projectMenu by remember { mutableStateOf(false) }
                     var systemMenu by remember { mutableStateOf(false) }
                     var savedFile by remember { mutableStateOf<File?>(null) }
+                    var savedDigest by remember { mutableStateOf<String?>(null) }
                     var error by remember { mutableStateOf<String?>(null) }
                     var edit by remember { mutableStateOf<Pair<Int,String>?>(null) }
                     var devices by remember { mutableStateOf(engine.devices()) }
@@ -68,18 +69,28 @@ private fun desktopApp() = application {
                         it.dispose();f
                     }
                     fun open(f:File) = guarded {
-                        check(!dirty) { "請先另存目前專案" }
-                        engine.setProject(DesktopProject.open(f)); savedFile=f; projectMenu=false
+                        check(!dirty && !engine.recording && !engine.armed) { "請先結束錄製並儲存目前專案" }
+                        engine.setProject(DesktopProject.open(f)); savedFile=f; savedDigest=OneDriveProjects.digest(f.readBytes()); projectMenu=false
                     }
                     fun save() = guarded {
-                        check(!engine.recording) { "請先結束錄製" }
+                        check(!engine.recording && !engine.armed) { "請先結束錄製" }
                         choose(FileDialog.SAVE)?.let { f ->
                             val target=if(f.extension.equals("lvp",true))f else File(f.path+".lvp")
-                            engine.saveCopy(target);savedFile=target;dirty=false;projectMenu=false
+                            engine.saveCopy(target);savedFile=target;savedDigest=OneDriveProjects.digest(target.readBytes());dirty=false;projectMenu=false
                             if(cloud.connected)scope.launch {
                                 try { withContext(Dispatchers.IO){cloud.upload(target.name,target.readText())} }
                                 catch(e:Exception){error="本機已儲存；OneDrive 同步失敗："+e.message}
                             }
+                        }
+                    }
+                    fun update() = guarded {
+                        check(!engine.recording && !engine.armed) { "請先結束錄製" }
+                        val file=savedFile?:error("請先另存新檔")
+                        val digest=savedDigest?:error("請先另存新檔")
+                        savedDigest=engine.saveUpdate(file,digest);dirty=false;projectMenu=false
+                        if(cloud.connected)scope.launch {
+                            try { withContext(Dispatchers.IO){cloud.upload(file.name,file.readText())} }
+                            catch(e:Exception){error="本機已儲存；OneDrive 同步失敗："+e.message}
                         }
                     }
                     LaunchedEffect(engine) {
@@ -94,11 +105,12 @@ private fun desktopApp() = application {
                             text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                                 Text("目前專案："+(savedFile?.name?:"未命名"))
                                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick=::save){Text("另存新檔")}
+                                    Button(onClick=::update,enabled=savedFile!=null){Text("更新")}
+                                    OutlinedButton(onClick=::save){Text("另存新檔")}
                                     OutlinedButton(onClick={guarded{choose(FileDialog.LOAD)?.let(::open)}}){Text("讀取")}
                                     OutlinedButton(onClick={projectMenu=false;showCloud=true}){Text("OneDrive 同步")}
                                 }
-                                OutlinedButton(onClick={guarded{check(!dirty){"請先另存目前專案"};engine.setProject(DesktopProject.demo());savedFile=null;dirty=true;projectMenu=false}}){Text("新專案")}
+                                OutlinedButton(onClick={guarded{check(!dirty){"請先另存目前專案"};engine.setProject(DesktopProject.demo());savedFile=null;savedDigest=null;dirty=true;projectMenu=false}}){Text("新專案")}
                                 Divider()
                                 Text("拍速與小節")
                                 OutlinedTextField(bpm,{bpm=it},label={Text("BPM")},singleLine=true)
