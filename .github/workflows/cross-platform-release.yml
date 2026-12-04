@@ -74,7 +74,7 @@ jobs:
           fi
           gh release create "$tag" --repo "$REPO" --target "$MERGE_SHA" --prerelease \
             --title "LivePerformer v$VERSION Windows + Android (development)" \
-            --notes "Both platform PR builds passed. Windows includes a portable EXE, runtime, FluidSynth and native render self-test. Android retains the development signing key. Physical-device and OneDrive end-to-end validation are still required. Source: $MERGE_SHA; Android run $ANDROID_RUN; Windows run $WINDOWS_RUN." \
+            --notes "Both platform PR builds passed. Windows includes a portable EXE, runtime, FluidSynth and native render self-test. Android retains the development signing key. Physical-device and Cloudflare end-to-end validation are still required. Source: $MERGE_SHA; Android run $ANDROID_RUN; Windows run $WINDOWS_RUN." \
             release-pair/LivePerformer-Windows-x64.zip release-pair/LivePerformer-Windows-x64.zip.sha256 \
             "release-pair/LivePerformer-v$VERSION.apk" "release-pair/LivePerformer-v$VERSION.zip" "release-pair/LivePerformer-v$VERSION.sha256"
           gh release view "$tag" --repo "$REPO" --json url,assets --jq '{url,assets:[.assets[]|{name,size,url}]}'

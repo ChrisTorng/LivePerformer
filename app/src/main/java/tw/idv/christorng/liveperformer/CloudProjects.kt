@@ -176,14 +176,18 @@ class CloudProjects(private val directory:File, private val secrets:CredentialSt
     }
     private fun queue(c:Credential)=File(root(c),"pending")
     fun pendingCount():Int=credential?.let{queue(it).listFiles()?.count{f->f.extension=="json"}}?:0
-    @Synchronized fun upload(name:String,json:String,localKey:String=name):Result {
+    private val queueLock=Any()
+    fun enqueue(name:String,json:String,localKey:String=name) = synchronized(queueLock) {
         val c=active();projectId(json)
         val q=queue(c)
         check(q.isDirectory||q.mkdirs())
         val last=q.listFiles().orEmpty().mapNotNull{it.name.substringBefore('-').toLongOrNull()}.maxOrNull()?:0L
         val time=maxOf(System.currentTimeMillis(),last+1)
         atomic(File(q,"$time-"+UUID.randomUUID()+".json"),JSONObject().put("name",name).put("localKey",localKey).put("document",json).toString())
-        return flush(c)
+    }
+    @Synchronized fun upload(name:String,json:String,localKey:String=name):Result {
+        enqueue(name,json,localKey)
+        return flush(active())
     }
     private fun flush(c:Credential):Result {
         var uploaded=0;var conflicts=0

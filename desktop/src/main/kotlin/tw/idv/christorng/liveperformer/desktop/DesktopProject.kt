@@ -79,15 +79,15 @@ class DesktopProject(private val root: JSONObject, val source: File?) {
     }
     fun saveUpdate(file:File,expectedDigest:String):String {
         require(file.extension.equals("lvp",true) && file.isFile)
-        check(OneDriveProjects.digest(file.readBytes())==expectedDigest) { "檔案已在外部變更，請另存新檔" }
-        val content=OneDriveProjects.ensureIdentity(root.toString())
+        check(CloudProjects.digest(file.readBytes())==expectedDigest) { "檔案已在外部變更，請另存新檔" }
+        val content=CloudProjects.ensureIdentity(root.toString())
         val temp=Files.createTempFile(file.absoluteFile.parentFile.toPath(),".lvp-",".tmp")
         try {
             Files.writeString(temp,content)
-            check(OneDriveProjects.digest(file.readBytes())==expectedDigest) { "檔案已在外部變更，請另存新檔" }
+            check(CloudProjects.digest(file.readBytes())==expectedDigest) { "檔案已在外部變更，請另存新檔" }
             Files.move(temp,file.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-            root.put("projectId",OneDriveProjects.projectId(content))
-            return OneDriveProjects.digest(content.toByteArray(Charsets.UTF_8))
+            root.put("projectId",CloudProjects.projectId(content))
+            return CloudProjects.digest(content.toByteArray(Charsets.UTF_8))
         } finally { Files.deleteIfExists(temp) }
     }
     fun saveCopy(file: File) {
@@ -95,11 +95,11 @@ class DesktopProject(private val root: JSONObject, val source: File?) {
         require(source?.canonicalFile != file.canonicalFile)
         require(!file.exists()) { "請選擇尚不存在的新檔名" }
         val temp = Files.createTempFile(file.absoluteFile.parentFile.toPath(),".lvp-",".tmp")
-        val content=OneDriveProjects.ensureIdentity(root.toString())
-        root.put("projectId",OneDriveProjects.projectId(content))
+        val content=CloudProjects.ensureIdentity(root.toString(),java.util.UUID.randomUUID().toString())
         try {
             Files.writeString(temp,content)
             Files.move(temp,file.toPath())
+            root.put("projectId",CloudProjects.projectId(content))
         } finally { Files.deleteIfExists(temp) }
     }
     companion object {

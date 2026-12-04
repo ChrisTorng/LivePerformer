@@ -17,7 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import tw.idv.christorng.liveperformer.OneDriveProjects
+import tw.idv.christorng.liveperformer.CloudProjects
 import java.awt.FileDialog
 import java.io.File
 import tw.idv.christorng.liveperformer.GmPrograms
@@ -49,9 +49,10 @@ private fun desktopApp() = application {
                 if(engine==null) Text("音訊啟動失敗："+result.exceptionOrNull()?.message)
                 else {
                     var stage by remember { mutableStateOf(engine.stage()) }
-                    val cloud=remember { OneDriveProjects() }
+                    val cloud=remember { CloudProjects(File(DesktopStorage.root,"cloud-sync"),DesktopCloudCredentials(File(DesktopStorage.root,"cloud-sync.dpapi"))) }
                     val scope=rememberCoroutineScope()
                     var showCloud by remember { mutableStateOf(false) }
+                    var libraryRevision by remember { mutableIntStateOf(0) }
                     var projectMenu by remember { mutableStateOf(false) }
                     var systemMenu by remember { mutableStateOf(false) }
                     var savedFile by remember { mutableStateOf<File?>(null) }
@@ -62,6 +63,28 @@ private fun desktopApp() = application {
                     fun guarded(block:()->Unit) {
                         runCatching { block();stage=engine.stage() }.onFailure { error=it.message ?: it.toString() }
                     }
+                    fun enqueueSaved(file:File) {
+                        if(!cloud.connected)return
+                        try {
+                            cloud.enqueue(file.name,file.readText(),file.canonicalPath)
+                            scope.launch {
+                                try {
+                                    val result=withContext(Dispatchers.IO){cloud.flushPending()}
+                                    if(result.conflicts>0)error=result.message
+                                } catch(e:Exception){error="本機已儲存；稍後重試雲端同步："+e.message}
+                            }
+                        } catch(e:Exception){error="本機已儲存；無法加入同步佇列："+e.message}
+                    }
+                    fun importCloudRevision(revision:CloudProjects.Revision,content:String):String {
+                        val safeName=revision.displayName.replace(Regex("[^\\p{L}\\p{N} _.-]"),"_").take(56).trim(' ','.').ifBlank{"Project"}
+                        val target=File(DesktopStorage.projects,safeName+" ("+revision.digest.take(12)+").lvp")
+                        if(!target.exists()) {
+                            val tmp=File.createTempFile(".cloud-",".tmp",DesktopStorage.projects)
+                            try {tmp.writeText(content);java.nio.file.Files.move(tmp.toPath(),target.toPath())}
+                            finally {tmp.delete()}
+                        } else check(target.readText()==content){"本機已有不同內容的版本"}
+                        return target.canonicalPath
+                    }
                     fun choose(mode:Int):File? = FileDialog(window,if(mode==FileDialog.LOAD)"開啟專案" else "另存專案",mode).let {
                         it.directory=DesktopStorage.projects.absolutePath
                         it.isVisible=true
@@ -70,17 +93,14 @@ private fun desktopApp() = application {
                     }
                     fun open(f:File) = guarded {
                         check(!dirty && !engine.recording && !engine.armed) { "請先結束錄製並儲存目前專案" }
-                        engine.setProject(DesktopProject.open(f)); savedFile=f; savedDigest=OneDriveProjects.digest(f.readBytes()); projectMenu=false
+                        engine.setProject(DesktopProject.open(f)); savedFile=f; savedDigest=CloudProjects.digest(f.readBytes()); projectMenu=false
                     }
                     fun save() = guarded {
                         check(!engine.recording && !engine.armed) { "請先結束錄製" }
                         choose(FileDialog.SAVE)?.let { f ->
                             val target=if(f.extension.equals("lvp",true))f else File(f.path+".lvp")
-                            engine.saveCopy(target);savedFile=target;savedDigest=OneDriveProjects.digest(target.readBytes());dirty=false;projectMenu=false
-                            if(cloud.connected)scope.launch {
-                                try { withContext(Dispatchers.IO){cloud.upload(target.name,target.readText())} }
-                                catch(e:Exception){error="本機已儲存；OneDrive 同步失敗："+e.message}
-                            }
+                            engine.saveCopy(target);savedFile=target;savedDigest=CloudProjects.digest(target.readBytes());dirty=false;projectMenu=false
+                            enqueueSaved(target)
                         }
                     }
                     fun update() = guarded {
@@ -88,19 +108,26 @@ private fun desktopApp() = application {
                         val file=savedFile?:error("請先另存新檔")
                         val digest=savedDigest?:error("請先另存新檔")
                         savedDigest=engine.saveUpdate(file,digest);dirty=false;projectMenu=false
-                        if(cloud.connected)scope.launch {
-                            try { withContext(Dispatchers.IO){cloud.upload(file.name,file.readText())} }
-                            catch(e:Exception){error="本機已儲存；OneDrive 同步失敗："+e.message}
-                        }
+                        enqueueSaved(file)
                     }
                     LaunchedEffect(engine) {
                         while(true) { stage=engine.stage();delay(50) }
+                    }
+                    LaunchedEffect(projectMenu,showCloud,stage.playing) {
+                        if(!showCloud && !stage.playing && cloud.connected) {
+                            try {
+                                val result=withContext(Dispatchers.IO){cloud.synchronize(::importCloudRevision)}
+                                if(result.downloaded>0)libraryRevision++
+                                if(result.conflicts>0)error=result.message
+                            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                            catch(_:Exception) { /* Offline use remains available. The cloud dialog exposes pending work. */ }
+                        }
                     }
                     DesktopStage(stage,engine,::guarded,{dirty=true},{projectMenu=true},{devices=engine.devices();systemMenu=true},
                         {i,kind->edit=i to kind},{edit=-1 to "add"},savedFile?.nameWithoutExtension?:"未命名專案",dirty)
                     if(projectMenu) {
                         var bpm by remember { mutableStateOf(stage.bpm.toString()) }
-                        var recent by remember { mutableStateOf(DesktopStorage.projects.listFiles().orEmpty().filter{it.extension.equals("lvp",true)}.sortedByDescending{it.lastModified()}.take(8)) }
+                        val recent=remember(libraryRevision){DesktopStorage.projects.listFiles().orEmpty().filter{it.extension.equals("lvp",true)}.sortedByDescending{it.lastModified()}.take(8)}
                         AlertDialog(onDismissRequest={projectMenu=false},title={Text("專案設定")},
                             text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                                 Text("目前專案："+(savedFile?.name?:"未命名"))
@@ -108,7 +135,7 @@ private fun desktopApp() = application {
                                     Button(onClick=::update,enabled=savedFile!=null){Text("更新")}
                                     OutlinedButton(onClick=::save){Text("另存新檔")}
                                     OutlinedButton(onClick={guarded{choose(FileDialog.LOAD)?.let(::open)}}){Text("讀取")}
-                                    OutlinedButton(onClick={projectMenu=false;showCloud=true}){Text("OneDrive 同步")}
+                                    OutlinedButton(onClick={projectMenu=false;showCloud=true}){Text("雲端同步")}
                                 }
                                 OutlinedButton(onClick={guarded{check(!dirty){"請先另存目前專案"};engine.setProject(DesktopProject.demo());savedFile=null;savedDigest=null;dirty=true;projectMenu=false}}){Text("新專案")}
                                 Divider()
@@ -162,14 +189,9 @@ private fun desktopApp() = application {
                     if(showCloud) DesktopCloudDialog(cloud,onDismiss={showCloud=false},upload={
                         val f=savedFile?:error("請先另存專案")
                         val content=f.readText()
-                        check(runCatching{OneDriveProjects.projectId(content)}.isSuccess){"舊專案請先另存以建立同步識別碼"}
-                        f.name to content
-                    },download={revision,content->
-                        val safeName=revision.displayName.replace(Regex("[^\\p{L}\\p{N} _.-]"),"_").take(60).trim(' ','.')
-                        val target=File(DesktopStorage.projects,safeName+" ("+revision.digest.take(12)+").lvp")
-                        if(!target.exists())java.nio.file.Files.writeString(target.toPath(),content,java.nio.file.StandardOpenOption.CREATE_NEW)
-                        else check(target.readText()==content){"本機已有不同內容的版本"}
-                    })
+                        check(runCatching{CloudProjects.projectId(content)}.isSuccess){"舊專案請先更新或另存以建立同步識別碼"}
+                        Triple(f.name,content,f.canonicalPath)
+                    },download=::importCloudRevision,onDownloaded={libraryRevision++})
                     error?.let { msg->AlertDialog(onDismissRequest={error=null},title={Text("LivePerformer")},text={Text(msg)},confirmButton={TextButton(onClick={error=null}){Text("確定")}}) }
                     if(askClose)AlertDialog(onDismissRequest={askClose=false},title={Text("尚未儲存")},
                         text={Text("確定放棄目前未儲存的變更？")},confirmButton={TextButton(onClick={exitApplication()}){Text("放棄")}},

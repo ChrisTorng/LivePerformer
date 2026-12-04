@@ -17,7 +17,7 @@ kotlin {
         kotlin.srcDir("../app/src/main/java")
         kotlin.include("tw/idv/christorng/liveperformer/PortableLoop.kt")
         kotlin.include("tw/idv/christorng/liveperformer/GmPrograms.kt")
-        kotlin.include("tw/idv/christorng/liveperformer/OneDriveProjects.kt")
+        kotlin.include("tw/idv/christorng/liveperformer/CloudProjects.kt")
         kotlin.include("tw/idv/christorng/liveperformer/LoopMath.kt")
         kotlin.include("tw/idv/christorng/liveperformer/ArrangementPlan.kt")
         kotlin.include("tw/idv/christorng/liveperformer/desktop/**")
@@ -26,7 +26,7 @@ kotlin {
         kotlin.srcDir("../app/src/test/java")
         kotlin.include("tw/idv/christorng/liveperformer/ArrangementPlanTest.kt")
         kotlin.include("tw/idv/christorng/liveperformer/PortableLoopTest.kt")
-        kotlin.include("tw/idv/christorng/liveperformer/OneDriveProjectsTest.kt")
+        kotlin.include("tw/idv/christorng/liveperformer/CloudProjectsTest.kt")
     }
 }
 application { mainClass.set("tw.idv.christorng.liveperformer.desktop.DesktopMainKt") }
