@@ -14,14 +14,14 @@ Status: first portable arrangement-domain slice, not an integrated transport or 
 
 1. Portable models and testable transport boundary logic (first slice: ArrangementPlan/ArrangementCursor, next extract existing project codec and loop recorder from Android Context/JSON/storage).
 2. Windows desktop module with native low-latency MIDI/audio, local project loading, recording and live rehearsal. Windows build and device validation.
-3. Portable versioned project format, clip library, stable project/track/clip IDs, asset hashes, and OneDrive sync on both platforms. Existing liveperformer.v1 projects must import without loss. Old apps must not silently discard arrangement data when saving a newer format.
+3. Portable versioned project format, clip library, stable project/track/clip IDs, asset hashes, and Cloudflare Workers/R2 sync on both platforms. Existing liveperformer.v1 projects must import without loss. Old apps must not silently discard arrangement data when saving a newer format.
 4. Piano roll and arrangement editor, including undo/redo, quantization, velocity and expression editing.
 5. Connect the arrangement cursor to the actual audio-clock transport, record/finish/play operations and fixed MIDI routing. Test exact downbeats, same-tick actions, note-off/sustain cleanup, capture commit before playback, tempo and non-4/4 meter, pause/restart, and audio input latency.
 6. Full performance take capture, replay, edit and synchronization.
 
-## OneDrive protocol proposal
+## Cloudflare sync protocol
 
-Use Microsoft Graph delegated app-folder permission (Files.ReadWrite.AppFolder), subject to app registration and testing for the chosen Microsoft account. Both platforms cache project and required audio/SoundFont assets locally. No network requests on the audio thread or required while performing. Separate device-local audio settings from shared project data. Use portable IDs, relative asset paths and SHA-256; deduplicate SoundFonts, upload assets before manifest, use revision/ETag conflict checks, preserve concurrent changes as separate versions, and never replace an active performance automatically. Save locally first and queue retries. Mobile recordings can update the project explicitly or save a separate take by default. No cloud login or transfer implemented yet.
+The approved design uses a private R2 bucket behind a Worker API, deployed from GitHub Actions. Both apps use durable project IDs, immutable revisions and content-addressed audio assets, per-local-file base revisions, and persistent retry queues. Cloud heads are imported as separate local files; an active project is never replaced. Setup and current limitations are described in [cloudflare-sync.md](cloudflare-sync.md). No Microsoft Entra registration is needed.
 
 ## Acceptance example
 

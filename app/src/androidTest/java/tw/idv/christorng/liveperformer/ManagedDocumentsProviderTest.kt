@@ -84,12 +84,12 @@ class ManagedDocumentsProviderTest {
         try {
             assertEquals(original, storage.read(entry))
             val cloud = storage.readForCloud(entry)
-            val id = OneDriveProjects.projectId(cloud)
+            val id = CloudProjects.projectId(cloud)
             assertEquals(cloud, storage.read(entry))
             assertEquals(cloud, storage.readForCloud(entry))
             val revision = storage.importExternal(name, cloud)
             assertEquals(entry.fileName, revision.fileName)
-            assertEquals(id, OneDriveProjects.projectId(storage.read(revision)))
+            assertEquals(id, CloudProjects.projectId(storage.read(revision)))
         } finally {
             File(context.filesDir, "projects/${entry.fileName}").delete()
         }

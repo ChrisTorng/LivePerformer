@@ -2,7 +2,7 @@ name: Windows desktop
 on:
   push:
     branches: [main]
-    paths: ['desktop/**', 'app/src/main/java/tw/idv/christorng/liveperformer/PortableLoop.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/LoopMath.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/ArrangementPlan.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/OneDriveProjects.kt', 'app/build.gradle.kts', '.github/workflows/windows-preview.yml']
+    paths: ['desktop/**', 'app/src/main/java/tw/idv/christorng/liveperformer/PortableLoop.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/LoopMath.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/ArrangementPlan.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/CloudProjects.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/GmPrograms.kt', 'app/build.gradle.kts', '.github/workflows/windows-preview.yml']
   pull_request:
     branches: [main]
   workflow_dispatch:
