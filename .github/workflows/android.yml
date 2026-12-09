@@ -149,7 +149,7 @@ jobs:
           VERSION=$(cat unsigned/version.txt)
           TAGS=$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name')
           while IFS= read -r tag; do
-            [[ "$tag" == v*-signed ]] || continue
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-signed$ ]] || continue
             gh release download "$tag" --repo "$REPO" --pattern SIGNING-CERT-SHA256.txt --output "$RUNNER_TEMP/previous-cert.txt" --clobber
             [[ "$(tr -d '\r\n' < "$RUNNER_TEMP/previous-cert.txt")" == "$CERT" ]] || { echo "::error::Certificate changed since $tag"; exit 1; }
             gh release download "$tag" --repo "$REPO" --pattern VERSION-CODE.txt --output "$RUNNER_TEMP/previous-code.txt" --clobber
@@ -157,6 +157,8 @@ jobs:
             [[ "$OLD" =~ ^[0-9]+$ ]]
             if [[ "$tag" == "v$VERSION-signed" ]]; then
               [[ "$CODE" -eq "$OLD" ]]
+              RELEASE_SHA=$(gh api "repos/$REPO/commits/$tag" --jq .sha)
+              [[ "$RELEASE_SHA" == "$GITHUB_SHA" ]] || { echo "::error::Version already released from a different commit; increment versionName and versionCode."; exit 1; }
             else
               [[ "$CODE" -gt "$OLD" ]] || { echo "::error::versionCode must increase beyond $tag"; exit 1; }
             fi
