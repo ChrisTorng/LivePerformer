@@ -107,7 +107,7 @@ assert (root/'app/src/main/java/tw/idv/christorng/liveperformer/InstrumentNaming
 print('PASS: meter-aware playback, multi-solo, track reordering, save-before-load and stage controls')
 
 # PRs must not publish installable release APKs or consume the private signing key.
-assert "github.event_name == 'pull_request'" in workflow
+assert "github.event_name != 'pull_request'" in workflow
 assert 'Restore persistent development signing key' not in workflow
 assert "github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')" in workflow
 assert 'sign-and-publish:' in workflow and 'app-release-unsigned.apk' in workflow
