@@ -6,3 +6,8 @@ local.properties
 *.iml
 app/src/main/assets/*.sf2
 app/dev-signing.keystore
+
+*.p12
+*.pfx
+*.jks
+*.keystore
