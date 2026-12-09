@@ -32,10 +32,12 @@ assert 'Android v0.1"' not in activity
 assert 'lastPulseNs' in native and 'lastPulseNs' in tester
 assert 'AudioRecord' in tester and 'getTimestamp' in tester
 assert 'ZipInputStream' in importer and 'TarArchiveInputStream' in importer
-assert 'dev-signing.keystore' in workflow and 'dev-signing.keystore' in gradle
+assert 'dev-signing.keystore' not in workflow and 'dev-signing.keystore' not in gradle
+assert 'LIVEPERFORMER_SIGNING_KEYSTORE_B64' in workflow and 'LIVEPERFORMER_SIGNING_CERT_SHA256' in workflow
+assert 'Keystore certificate mismatch' in workflow and 'APK certificate mismatch' in workflow
 version = re.search(r'versionName\s*=\s*"([^"]+)"', gradle).group(1)
 code = int(re.search(r'versionCode\s*=\s*(\d+)', gradle).group(1))
-assert code > 0 and f'LivePerformer-v{version}.apk' in workflow
+assert code > 0 and 'LivePerformer-v$VERSION.apk' in workflow
 print('PASS: displayed version, microphone measurement, ZIP/XZ import and stable signer wiring')
 
 parser=(root/'app/src/main/java/tw/idv/christorng/liveperformer/SoundFontPresets.kt').read_text()
@@ -104,12 +106,14 @@ assert 'detectDragGesturesAfterLongPress' in panel and 'TransportButton' in pane
 assert (root/'app/src/main/java/tw/idv/christorng/liveperformer/InstrumentNaming.kt').exists()
 print('PASS: meter-aware playback, multi-solo, track reordering, save-before-load and stage controls')
 
-# All installable PR APKs must share the persistent main-release debug certificate.
+# PRs must not publish installable release APKs or consume the private signing key.
 assert "github.event_name == 'pull_request'" in workflow
-assert 'Restore persistent development signing key' in workflow
+assert 'Restore persistent development signing key' not in workflow
+assert "github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')" in workflow
+assert 'sign-and-publish:' in workflow and 'app-release-unsigned.apk' in workflow
 assert 'applyMpkMiniMk2StagePreset' in looper
 assert 'play-stop' in looper and 'record-toggle' in looper and 'metronome-toggle' in looper
-print('PASS: PR APK stable signing and CC bank stage controls wired')
+print('PASS: isolated release signing and CC bank stage controls wired')
 
 # Independent diagnostics, per-device log isolation, file suffix safeguards, SF3 loader.
 routing_ui=(root/'app/src/main/java/tw/idv/christorng/liveperformer/MidiRoutingSettings.kt').read_text()
@@ -151,10 +155,11 @@ assert 'Sf3ToSf2Converter.convert' in importer
 assert 'fun rename(' in store and 'customTitle:' in store
 assert 'renameFontCandidate' in activity and 'renameFontValue' in activity
 assert 'sound *bank' in names
-assert 'assembleRelease' in workflow and 'app-release.apk' in workflow
+assert 'assembleRelease' in workflow and 'app-release-unsigned.apk' in workflow
 assert 'isMinifyEnabled = true' in gradle and 'isDebuggable = false' in gradle
 assert 'isShrinkResources = true' in gradle
-assert 'signingConfig = signingConfigs.getByName("debug")' in gradle
+assert 'signingConfig = signingConfigs.getByName("debug")' not in gradle
+assert 'apksigner" sign' in workflow and 'apksigner" verify' in workflow
 assert (root/'app/proguard-rules.pro').is_file()
 assert 'NativeEngine' in (root/'app/proguard-rules.pro').read_text()
 assert (root/'app/src/test/java/tw/idv/christorng/liveperformer/Sf3ToSf2ConverterTest.kt').is_file()
@@ -207,7 +212,7 @@ assert 'fun forPreset(' in drum and 'fun reset(' in drum
 assert 'drum-pads' in routing and 'drum-pads' in looper and 'drum-pads' in routing_ui
 assert 'drumMaps.forPreset(' in looper and 'sendToSynth(track, e.type' in looper
 assert 'importDrumMap' in activity and 'openDrumMap' in activity
-assert f'LivePerformer-v{version}.apk' in workflow
+assert 'LivePerformer-v$VERSION.apk' in workflow
 assert (root/'drum-maps/gm-standard.drummap.json').exists()
 assert (root/'app/src/test/java/tw/idv/christorng/liveperformer/DrumPadsTest.kt').exists()
 print('PASS: v0.4.9 global eight-pad drum mapping and versioned APK')
