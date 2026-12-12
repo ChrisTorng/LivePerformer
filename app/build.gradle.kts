@@ -14,8 +14,8 @@ android {
         minSdk = 26
         targetSdk = 35
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 34
-        versionName = "0.4.25"
+        versionCode = 36
+        versionName = "0.4.27"
         ndk {
             // Normal phone builds stay arm64; x86_64 is opt-in only for Android emulator CI.
             abiFilters += listOf(
@@ -29,22 +29,9 @@ android {
             }
         }
     }
-    signingConfigs {
-        getByName("debug") {
-            val persistentDevKey = rootProject.file("app/dev-signing.keystore")
-            if (persistentDevKey.exists()) {
-                storeFile = persistentDevKey
-                storePassword = "android"
-                keyAlias = "liveperformer-dev"
-                keyPassword = "android"
-            }
-        }
-    }
     buildTypes {
         getByName("release") {
-            // Release has no debugger and enables R8 optimizations, but it is signed
-            // with the SAME disposable development certificate so existing APKs upgrade.
-            // The shared certificate must never be used for a Play/production release.
+            // Release output is unsigned; trusted CI signs it separately with a private key.
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
@@ -52,7 +39,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
         }
     }
     buildFeatures {

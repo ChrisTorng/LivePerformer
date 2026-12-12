@@ -1,80 +1,76 @@
 name: Verified cross-platform release
 on:
-  pull_request:
-    types: [closed]
+  workflow_run:
+    workflows: ["Android CI", "Windows desktop"]
+    types: [completed]
     branches: [main]
 permissions:
   actions: read
   contents: write
 jobs:
   publish-pair:
-    if: github.event.pull_request.merged == true && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
     runs-on: ubuntu-latest
+    concurrency:
+      group: signed-pair-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      EXPECTED_CERT: ${{ vars.LIVEPERFORMER_SIGNING_CERT_SHA256 }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Locate successful main-branch builds of identical commit
+        run: |
+          set -euo pipefail
+          RUNS=$(gh api "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&branch=main&status=success&per_page=100")
+          ANDROID=$(jq -r '[.workflow_runs[] | select(.name=="Android CI" and (.event=="push" or .event=="workflow_dispatch"))] | sort_by(.id) | last | .id // empty' <<< "$RUNS")
+          WINDOWS=$(jq -r '[.workflow_runs[] | select(.name=="Windows desktop" and (.event=="push" or .event=="workflow_dispatch"))] | sort_by(.id) | last | .id // empty' <<< "$RUNS")
+          if [[ -z "$ANDROID" || -z "$WINDOWS" ]]; then
+            echo "MATCHED=false" >> "$GITHUB_ENV"
+          else
+            echo "MATCHED=true" >> "$GITHUB_ENV"
+            echo "ANDROID_RUN=$ANDROID" >> "$GITHUB_ENV"
+            echo "WINDOWS_RUN=$WINDOWS" >> "$GITHUB_ENV"
+          fi
+      - uses: android-actions/setup-android@v3
+        if: env.MATCHED == 'true'
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
-          fetch-depth: 0
-      - name: Confirm exact tested source tree
+          packages: 'build-tools;35.0.0'
+      - name: Download and verify signed Android and Windows artifacts
+        if: env.MATCHED == 'true'
         run: |
           set -euo pipefail
-          git fetch origin "$HEAD_SHA"
-          if [ "$(git rev-parse "$HEAD_SHA^{tree}")" != "$(git rev-parse "$MERGE_SHA^{tree}")" ]; then
-            echo "::notice::Merged tree differs from the PR head; use main's regular build and release workflows."
-            echo "MATCHED_TREE=false" >> "$GITHUB_ENV"
-          else
-            echo "MATCHED_TREE=true" >> "$GITHUB_ENV"
-          fi
-      - name: Locate successful matching Android and Windows runs
-        if: env.MATCHED_TREE == 'true'
-        run: |
-          set -euo pipefail
-          runs="$(gh api "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&event=pull_request&status=success&per_page=100")"
-          android="$(jq -r '[.workflow_runs[] | select(.name == "Android CI" and .conclusion == "success")] | sort_by(.run_number) | last | .id // empty' <<< "$runs")"
-          windows="$(jq -r '[.workflow_runs[] | select(.name == "Windows desktop" and .conclusion == "success")] | sort_by(.run_number) | last | .id // empty' <<< "$runs")"
-          if [ -z "$android" ] || [ -z "$windows" ]; then
-            echo "::notice::No matching pair of successful PR builds; skip paired release."
-            echo "MATCHED_BUILDS=false" >> "$GITHUB_ENV"
-          else
-            echo "MATCHED_BUILDS=true" >> "$GITHUB_ENV"
-            echo "ANDROID_RUN=$android" >> "$GITHUB_ENV"
-            echo "WINDOWS_RUN=$windows" >> "$GITHUB_ENV"
-          fi
-      - name: Download and verify both build products
-        if: env.MATCHED_BUILDS == 'true'
-        run: |
-          set -euo pipefail
-          version="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
-          test -n "$version"
-          mkdir -p release-pair
-          gh run download "$ANDROID_RUN" --repo "$REPO" --name "LivePerformer-v$version-optimized-apk" --dir release-pair
-          gh run download "$WINDOWS_RUN" --repo "$REPO" --name LivePerformer-Windows-x64 --dir release-pair
-          cd release-pair
-          test -s "LivePerformer-v$version.apk"
-          test -s LivePerformer-Windows-x64.zip
+          [[ "$EXPECTED_CERT" =~ ^[0-9a-fA-F]{64}$ ]]
+          mkdir -p pair
+          gh run download "$ANDROID_RUN" --repo "$REPO" --name LivePerformer-signed --dir pair
+          gh run download "$WINDOWS_RUN" --repo "$REPO" --name LivePerformer-Windows-x64 --dir pair
+          cd pair
+          shopt -s nullglob
+          apks=(LivePerformer-v*.apk)
+          [[ "${#apks[@]}" == 1 ]]
+          APK="${apks[0]}"
+          [[ "$APK" =~ ^LivePerformer-v([0-9]+\.[0-9]+\.[0-9]+)\.apk$ ]]
+          VERSION="${BASH_REMATCH[1]}"
+          sha256sum -c "LivePerformer-v$VERSION.sha256"
           sha256sum -c LivePerformer-Windows-x64.zip.sha256
-          unzip -t "LivePerformer-v$version.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/pair-signature.txt"
+          mapfile -t CERTS < <(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' "$RUNNER_TEMP/pair-signature.txt")
+          [[ "${#CERTS[@]}" == 1 && "${CERTS[0]}" == "${EXPECTED_CERT,,}" && "$(cat SIGNING-CERT-SHA256.txt)" == "${EXPECTED_CERT,,}" ]]
           unzip -t LivePerformer-Windows-x64.zip
-          zip -q "LivePerformer-v$version.zip" "LivePerformer-v$version.apk"
-          sha256sum "LivePerformer-v$version.apk" > "LivePerformer-v$version.sha256"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-      - name: Publish both verified downloads together
-        if: env.MATCHED_BUILDS == 'true'
+          # Recreate APK ZIP from the verified APK, not an independent payload.
+          rm -f "LivePerformer-v$VERSION.zip"
+          zip -q "LivePerformer-v$VERSION.zip" "$APK"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Publish verified pair
+        if: env.MATCHED == 'true'
         run: |
           set -euo pipefail
-          tag="v$VERSION-cross-platform-dev"
-          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
-            echo "::error::Paired release tag already exists; bump app version rather than overwrite a verified release."
-            exit 1
+          TAG="v$VERSION-cross-platform-signed"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Existing paired release retained."
+          else
+            gh release create "$TAG" --repo "$REPO" --target "$HEAD_SHA" --prerelease \
+              --title "LivePerformer v$VERSION Windows + Android" \
+              --notes "Verified main-branch artifacts from identical commit $HEAD_SHA. Android uses the permanent private signing certificate. Windows is a portable unsigned EXE." pair/*
           fi
-          gh release create "$tag" --repo "$REPO" --target "$MERGE_SHA" --prerelease \
-            --title "LivePerformer v$VERSION Windows + Android (development)" \
-            --notes "Both platform PR builds passed. Windows includes a portable EXE, runtime, FluidSynth and native render self-test. Android retains the development signing key. Physical-device and Cloudflare end-to-end validation are still required. Source: $MERGE_SHA; Android run $ANDROID_RUN; Windows run $WINDOWS_RUN." \
-            release-pair/LivePerformer-Windows-x64.zip release-pair/LivePerformer-Windows-x64.zip.sha256 \
-            "release-pair/LivePerformer-v$VERSION.apk" "release-pair/LivePerformer-v$VERSION.zip" "release-pair/LivePerformer-v$VERSION.sha256"
-          gh release view "$tag" --repo "$REPO" --json url,assets --jq '{url,assets:[.assets[]|{name,size,url}]}'

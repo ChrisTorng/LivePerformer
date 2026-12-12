@@ -18,6 +18,7 @@
 
 namespace {
 constexpr const char* TAG = "LivePerformer";
+constexpr int SynthChannels = 32; // 0–15 live, 16–31 loop playback
 using Clock = std::chrono::steady_clock;
 int64_t nowNs() noexcept {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
@@ -80,6 +81,7 @@ struct SynthInstance {
         api->settings_setnum(settings, "synth.sample-rate", rate);
         api->settings_setnum(settings, "synth.gain", gain);
         api->settings_setint(settings, "synth.polyphony", 128);
+        api->settings_setint(settings, "synth.midi-channels", SynthChannels);
         api->settings_setint(settings, "synth.reverb.active", 0);
         api->settings_setint(settings, "synth.chorus.active", 0);
         api->settings_setint(settings, "synth.cpu-cores", 1);
@@ -106,7 +108,7 @@ class Engine final : public oboe::AudioStreamDataCallback, public oboe::AudioStr
     std::atomic<float> gain_{0.8f};
     std::atomic<float> outputPeak_{0.f};
     // Packed (fontIndex:8, bank:14, program:7). Sent in program-change events.
-    std::array<std::atomic<uint32_t>, 16> channelPresets_{};
+    std::array<std::atomic<uint32_t>, SynthChannels> channelPresets_{};
     // Immutable clips are replaced by the control thread, never freed in the callback.
     struct Pcm { std::vector<int16_t> samples; };
     std::array<std::atomic<Pcm*>, 8> audioClips_{};
@@ -287,7 +289,7 @@ public:
     }
     bool loadFont(const char* filename) { return loadFonts({filename}); }
     void setChannelFontPreset(int ch, int fontIndex, int bank, int program) noexcept {
-        if (ch < 0 || ch >= 16) return;
+        if (ch < 0 || ch >= SynthChannels) return;
         const uint32_t packed = (static_cast<uint32_t>(fontIndex & 255) << 21)
             | (static_cast<uint32_t>(bank & 16383) << 7) | (program & 127);
         channelPresets_[ch].store(packed, std::memory_order_release);
@@ -307,7 +309,8 @@ public:
         delete old; // Must never be called from onAudioReady.
     }
     void note(lp::MidiType type, int channel, int a, int b) noexcept {
-        lp::MidiEvent ev{type, static_cast<uint8_t>(channel & 15),
+        if (channel < 0 || channel >= SynthChannels) return;
+        lp::MidiEvent ev{type, static_cast<uint8_t>(channel),
             static_cast<uint8_t>(a & 127), static_cast<uint16_t>(b & 16383), nowNs()};
         if (!events_.push(ev)) { dropped_.fetch_add(1); overrun_.store(true); }
     }
@@ -340,7 +343,7 @@ public:
             auto* prior = active_;
             active_ = next;
             lastAppliedGain_ = -1.0f;
-            for (int ch = 0; ch < 16; ++ch) applyFontPreset(active_, ch);
+            for (int ch = 0; ch < SynthChannels; ++ch) applyFontPreset(active_, ch);
             // Prior synth is retired on the worker, never deleted on the audio thread.
             if (prior) retired_.store(prior, std::memory_order_release);
         }
@@ -352,7 +355,7 @@ public:
             }
         }
         if (overrun_.exchange(false)) {
-            if (active_) for (int ch = 0; ch < 16; ++ch) api_.sounds_off(active_->synth, ch);
+            if (active_) for (int ch = 0; ch < SynthChannels; ++ch) api_.sounds_off(active_->synth, ch);
         }
         lp::MidiEvent event;
         // MIDI processing is buffer-quantized in v0.1. Future versions will schedule sample offsets.
@@ -387,7 +390,7 @@ public:
                     applyFontPreset(active_, c);
                     break;
                 case lp::MidiType::AllSoundsOff:
-                    for (int ch = 0; ch < 16; ++ch) api_.sounds_off(active_->synth, ch);
+                    for (int ch = 0; ch < SynthChannels; ++ch) api_.sounds_off(active_->synth, ch);
                     break;
                 case lp::MidiType::TestPulse: break;
             }
