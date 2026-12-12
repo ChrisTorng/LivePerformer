@@ -17,3 +17,5 @@
 - Live MIDI recording follows current enabled input tracks. Keep pass finalization separate from input selection; UI record indicators must reflect actual capture destinations. TAP updates from the second point, uses a rolling four-point average and starts a stopped armed take on the next beat. Keep main-stage MIDI diagnostics compact (numbered sources, full message payload; full names only in settings).
 
 - TAP count-in means four preparation beats; the fifth predicted beat is tick zero. Use the same monotonic time origin for transport, live input and recording; never round a late-loop NoteOn to tick zero of the old pass.
+
+- Mute/Solo gate recorded playback only, never live MIDI or recording. Live and playback use separate internal synth channels, with shared track CC7 volume and preset. Muting must not release live notes or alter the recording take.
