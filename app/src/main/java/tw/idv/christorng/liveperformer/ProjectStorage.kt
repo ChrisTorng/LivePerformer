@@ -99,8 +99,14 @@ class ProjectStorage(context: Context) {
      * project readers ignore this optional top-level field, so export/import retain it.
      */
     fun withProjectMetadata(json: String): String {
-        val origin = session().sourceTemplate ?: return json
-        return JSONObject(json).put(SOURCE_TEMPLATE, origin).toString()
+        val session = session()
+        val result = JSONObject(json)
+        session.sourceTemplate?.let { result.put(SOURCE_TEMPLATE, it) }
+        session.currentProject?.let { name ->
+            val id = runCatching { OneDriveProjects.projectId(pathOf(name).readText()) }.getOrNull()
+            if (id != null) result.put("projectId", id)
+        }
+        return result.toString()
     }
 
     /** Activate a file after its contents have been successfully loaded. */
@@ -136,7 +142,7 @@ class ProjectStorage(context: Context) {
     }
 
     fun saveAsProject(name: String, json: String): Entry {
-        val saved = save(name, false, withProjectMetadata(json))
+        val saved = save(name, false, OneDriveProjects.ensureIdentity(withProjectMetadata(json), java.util.UUID.randomUUID().toString()))
         activate(saved)
         return saved
     }
@@ -146,8 +152,9 @@ class ProjectStorage(context: Context) {
 
     fun updateCurrent(json: String): Entry {
         val name = session().currentProject ?: error("目前沒有可更新的專案，請先另存新檔")
+        val old = JSONObject(pathOf(name).readText()).optString("projectId").takeIf { it.isNotBlank() }
         val saved = save(name.removeSuffix(PROJECT_EXTENSION), false,
-            withProjectMetadata(json), overwrite = true)
+            OneDriveProjects.ensureIdentity(withProjectMetadata(json), old), overwrite = true)
         activate(saved)
         return saved
     }
@@ -161,13 +168,27 @@ class ProjectStorage(context: Context) {
         val extension = if (isTemplate) TEMPLATE_EXTENSION else PROJECT_EXTENSION
         val normalizedName = sourceFileName.dropLast(extension.length)
         val cleanName = fileName(normalizedName, isTemplate).removeSuffix(extension)
+        if (!isTemplate && runCatching { OneDriveProjects.projectId(json) }.isSuccess) {
+            val existing = list(false).firstOrNull { runCatching { read(it) == json }.getOrDefault(false) }
+            if (existing != null) return existing
+        }
         for (index in 0..9999) {
             val candidate = if (index == 0) cleanName else "$cleanName ($index)"
             if (!pathOf(candidate + extension).exists()) {
+                // Preserve imported bytes exactly. Assign a durable identity on explicit save or first cloud upload.
                 return save(candidate, isTemplate, json)
             }
         }
         error("專案檔名已使用過多次，無法自動新增")
+    }
+
+    @Synchronized fun readForCloud(entry: Entry): String {
+        require(!entry.isTemplate)
+        val json = read(entry)
+        if (runCatching { OneDriveProjects.projectId(json) }.isSuccess) return json
+        val updated = OneDriveProjects.ensureIdentity(json)
+        save(entry.displayName, false, updated, overwrite = true)
+        return updated
     }
 
     fun read(entry: Entry): String {

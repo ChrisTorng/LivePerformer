@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   # Parallel fast feedback: compile Kotlin and unit tests while the SF3 emulator boots.
@@ -52,32 +52,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.6.0'
-      - name: Restore persistent development signing key
-        if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          KEY=app/dev-signing.keystore
-          if gh release view dev-signing-key >/dev/null 2>&1; then
-            gh release download dev-signing-key --pattern liveperformer-dev.keystore --dir .
-            mv liveperformer-dev.keystore "$KEY"
-          else
-            keytool -genkeypair -noprompt -keystore "$KEY" -storepass android -keypass android \
-              -alias liveperformer-dev -keyalg RSA -keysize 3072 -validity 10000 \
-              -dname 'CN=LivePerformer DEV ONLY, OU=Public Test Signing, O=LivePerformer, C=TW'
-            cp "$KEY" liveperformer-dev.keystore
-            gh release create dev-signing-key liveperformer-dev.keystore --target "$GITHUB_SHA" \
-              --title 'Public test-only signing key (never use for production)' --prerelease \
-              --notes 'PUBLIC development key. Anyone can sign APKs with this key. Do not use for production releases. The previous ephemeral debug certificate cannot be reused. One-time uninstall may be required.'
-          fi
-          keytool -list -v -keystore "$KEY" -storepass android | grep 'SHA256:'
       - name: Test SF2 preset parser
         run: gradle :app:testDebugUnitTest --stacktrace --no-daemon
       - name: Build optimized release APK
         run: gradle :app:assembleRelease --stacktrace --no-daemon
-      - name: Verify release APK packaging and signing
+      - name: Verify unsigned release APK packaging
         run: |
-          APK=app/build/outputs/apk/release/app-release.apk
+          APK=app/build/outputs/apk/release/app-release-unsigned.apk
           test -s "$APK"
           unzip -Z1 "$APK" > apk-entries.txt
           echo "Release APK native libraries and assets:"
@@ -85,35 +66,127 @@ jobs:
           grep -Fxq 'lib/arm64-v8a/libliveperformer.so' apk-entries.txt || { echo "::error::Missing lib/arm64-v8a/libliveperformer.so"; exit 1; }
           grep -Fxq 'lib/arm64-v8a/libfluidsynth.so' apk-entries.txt || { echo "::error::Missing lib/arm64-v8a/libfluidsynth.so"; exit 1; }
           grep -Fxq 'assets/GeneralUser-GS.sf2' apk-entries.txt || { echo "::error::Missing assets/GeneralUser-GS.sf2"; exit 1; }
-          $ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner verify --verbose "$APK"
-      - name: Name APK with explicit version for PR testing
-        run: cp app/build/outputs/apk/release/app-release.apk LivePerformer-v0.4.24.apk
-      - name: Publish optimized APK (development certificate)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Stage unsigned APK for trusted signing
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          mkdir -p unsigned
+          cp app/build/outputs/apk/release/app-release-unsigned.apk unsigned/app.apk
+          sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts > unsigned/version.txt
+          sed -n 's/^[[:space:]]*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts > unsigned/version-code.txt
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: android-unsigned-internal
+          path: unsigned/
+          retention-days: 1
+          if-no-files-found: error
+
+  sign-and-publish:
+    needs: android
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: liveperformer-permanent-signing
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-unsigned-internal
+          path: unsigned
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;35.0.0'
+      - name: Sign and validate APK against pinned certificate
+        env:
+          KEYSTORE_B64: ${{ secrets.LIVEPERFORMER_SIGNING_KEYSTORE_B64 }}
+          SIGNING_PASSWORD: ${{ secrets.LIVEPERFORMER_SIGNING_PASSWORD }}
+          EXPECTED_CERT: ${{ vars.LIVEPERFORMER_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ -n "$KEYSTORE_B64" && -n "$SIGNING_PASSWORD" && "$EXPECTED_CERT" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "::error::Permanent signing is not configured. Run scripts/Initialize-Signing.ps1."; exit 1; }
+          umask 077
+          KEY="$RUNNER_TEMP/liveperformer-signing.p12"
+          trap 'rm -f "$KEY"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEY"
+          unset KEYSTORE_B64
+          LIST=$(keytool -J-Duser.language=en -J-Duser.country=US -list -v -keystore "$KEY" -storetype PKCS12 -storepass:env SIGNING_PASSWORD)
+          mapfile -t ALIASES < <(sed -n 's/^Alias name: //p' <<< "$LIST")
+          [[ "${#ALIASES[@]}" == 1 ]] && grep -Fxq 'Entry type: PrivateKeyEntry' <<< "$LIST" || { echo "::error::Expected a single private-key entry"; exit 1; }
+          ALIAS="${ALIASES[0]}"
+          CERT=$(keytool -exportcert -alias "$ALIAS" -keystore "$KEY" -storetype PKCS12 -storepass:env SIGNING_PASSWORD | sha256sum | cut -d' ' -f1)
+          [[ "$CERT" == "${EXPECTED_CERT,,}" ]] || { echo "::error::Keystore certificate mismatch"; exit 1; }
+          VERSION=$(cat unsigned/version.txt)
+          CODE=$(cat unsigned/version-code.txt)
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$CODE" =~ ^[0-9]+$ ]]
+          mkdir -p dist
+          APK="dist/LivePerformer-v$VERSION.apk"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/apksigner" sign --ks "$KEY" --ks-type PKCS12 --ks-key-alias "$ALIAS" --ks-pass env:SIGNING_PASSWORD --key-pass env:SIGNING_PASSWORD --out "$APK" unsigned/app.apk
+          "$BT/apksigner" verify --verbose --print-certs "$APK" > "$RUNNER_TEMP/apk-signature.txt"
+          mapfile -t CERTS < <(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-signature.txt")
+          [[ "${#CERTS[@]}" == 1 && "${CERTS[0]}" == "$CERT" ]] || { echo "::error::APK certificate mismatch"; exit 1; }
+          BADGING=$("$BT/aapt" dump badging "$APK")
+          grep -F "package: name='tw.idv.christorng.liveperformer' versionCode='$CODE' versionName='$VERSION'" <<< "$BADGING"
+          printf '%s\n' "$CERT" > dist/SIGNING-CERT-SHA256.txt
+          printf '%s\n' "$CODE" > dist/VERSION-CODE.txt
+          (cd dist && zip -q "LivePerformer-v$VERSION.zip" "LivePerformer-v$VERSION.apk" && sha256sum "LivePerformer-v$VERSION.apk" > "LivePerformer-v$VERSION.sha256")
+      - name: Verify historical signed release anchors
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk LivePerformer-v0.4.24.apk
-          zip -9 LivePerformer-v0.4.24.zip LivePerformer-v0.4.24.apk
-          sha256sum LivePerformer-v0.4.24.apk > LivePerformer-v0.4.24.sha256
-          TAG=v0.4.24-dev
-          NOTES="Non-debuggable optimized Android release build (R8 + native -O3), signed with the publicly shared development-only certificate so previous test installations can update without clearing local data. NOT a production signing key. SF3 import converts Vorbis samples offline to SF2 using Android MediaCodec; decoded SF2 needs substantially more storage. Android device-level validation is still required."
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" LivePerformer-v0.4.24.apk LivePerformer-v0.4.24.zip LivePerformer-v0.4.24.sha256 --clobber
-          else
-            gh release create "$TAG" LivePerformer-v0.4.24.apk LivePerformer-v0.4.24.zip LivePerformer-v0.4.24.sha256 \
-              --target "$GITHUB_SHA" --prerelease \
-              --title "LivePerformer v0.4.24 (optimized test APK)" \
-              --notes "$NOTES"
-          fi
-      - name: Upload optimized APK artifact
-        if: always() && hashFiles('LivePerformer-v0.4.24.apk') != ''
-        uses: actions/upload-artifact@v4
+          set -euo pipefail
+          CERT=$(cat dist/SIGNING-CERT-SHA256.txt)
+          CODE=$(cat dist/VERSION-CODE.txt)
+          VERSION=$(cat unsigned/version.txt)
+          TAGS=$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq '.[].tag_name')
+          while IFS= read -r tag; do
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-signed$ ]] || continue
+            gh release download "$tag" --repo "$REPO" --pattern SIGNING-CERT-SHA256.txt --output "$RUNNER_TEMP/previous-cert.txt" --clobber
+            [[ "$(tr -d '\r\n' < "$RUNNER_TEMP/previous-cert.txt")" == "$CERT" ]] || { echo "::error::Certificate changed since $tag"; exit 1; }
+            gh release download "$tag" --repo "$REPO" --pattern VERSION-CODE.txt --output "$RUNNER_TEMP/previous-code.txt" --clobber
+            OLD=$(tr -d '\r\n' < "$RUNNER_TEMP/previous-code.txt")
+            [[ "$OLD" =~ ^[0-9]+$ ]]
+            if [[ "$tag" == "v$VERSION-signed" ]]; then
+              [[ "$CODE" -eq "$OLD" ]]
+              RELEASE_SHA=$(gh api "repos/$REPO/commits/$tag" --jq .sha)
+              [[ "$RELEASE_SHA" == "$GITHUB_SHA" ]] || { echo "::error::Version already released from a different commit; increment versionName and versionCode."; exit 1; }
+            else
+              [[ "$CODE" -gt "$OLD" ]] || { echo "::error::versionCode must increase beyond $tag"; exit 1; }
+            fi
+          done <<< "$TAGS"
+      - uses: actions/upload-artifact@v4
         with:
-          name: LivePerformer-v0.4.24-optimized-apk
-          path: LivePerformer-v0.4.24.apk
+          name: LivePerformer-signed
+          path: dist/
           if-no-files-found: error
           retention-days: 30
+      - name: Publish permanent signed APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION=$(cat unsigned/version.txt)
+          TAG="v$VERSION-signed"
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Existing signed release retained; increment app version for a new public release."
+          else
+            gh release create "$TAG" dist/* --repo "$REPO" --target "$GITHUB_SHA" --prerelease \
+              --title "LivePerformer v$VERSION (private signing)" \
+              --notes "Permanently signed Android APK. Previous public development-key installations require one-time migration: export and verify project/audio backups before uninstalling the old app. Future releases use the same application ID and certificate."
+          fi
+      - name: Clean up signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/liveperformer-signing.p12"
 
   sf3-android:
     name: Real SF3 decoding on Android emulator
