@@ -103,7 +103,7 @@ class ProjectStorage(context: Context) {
         val result = JSONObject(json)
         session.sourceTemplate?.let { result.put(SOURCE_TEMPLATE, it) }
         session.currentProject?.let { name ->
-            val id = runCatching { OneDriveProjects.projectId(pathOf(name).readText()) }.getOrNull()
+            val id = runCatching { CloudProjects.projectId(pathOf(name).readText()) }.getOrNull()
             if (id != null) result.put("projectId", id)
         }
         return result.toString()
@@ -120,7 +120,7 @@ class ProjectStorage(context: Context) {
     }
 
     /** New files never overwrite existing work. Only updateCurrent may replace a .lvp. */
-    fun save(name: String, template: Boolean, json: String, overwrite: Boolean = false): Entry {
+    @Synchronized fun save(name: String, template: Boolean, json: String, overwrite: Boolean = false): Entry {
         val nameSafe = fileName(name, template)
         val target = pathOf(nameSafe)
         require(!target.exists() || (overwrite && !template && target.isFile)) {
@@ -142,7 +142,7 @@ class ProjectStorage(context: Context) {
     }
 
     fun saveAsProject(name: String, json: String): Entry {
-        val saved = save(name, false, OneDriveProjects.ensureIdentity(withProjectMetadata(json), java.util.UUID.randomUUID().toString()))
+        val saved = save(name, false, CloudProjects.ensureIdentity(withProjectMetadata(json), java.util.UUID.randomUUID().toString()))
         activate(saved)
         return saved
     }
@@ -154,13 +154,13 @@ class ProjectStorage(context: Context) {
         val name = session().currentProject ?: error("目前沒有可更新的專案，請先另存新檔")
         val old = JSONObject(pathOf(name).readText()).optString("projectId").takeIf { it.isNotBlank() }
         val saved = save(name.removeSuffix(PROJECT_EXTENSION), false,
-            OneDriveProjects.ensureIdentity(withProjectMetadata(json), old), overwrite = true)
+            CloudProjects.ensureIdentity(withProjectMetadata(json), old), overwrite = true)
         activate(saved)
         return saved
     }
 
     /** Import from SAF without overwriting any existing project or template. */
-    fun importExternal(sourceFileName: String, json: String): Entry {
+    @Synchronized fun importExternal(sourceFileName: String, json: String): Entry {
         val isTemplate = sourceFileName.endsWith(TEMPLATE_EXTENSION, ignoreCase = true)
         require(isTemplate || sourceFileName.endsWith(PROJECT_EXTENSION, ignoreCase = true)) {
             "只支援 .lvp 專案與 .lvpt 範本"
@@ -168,7 +168,7 @@ class ProjectStorage(context: Context) {
         val extension = if (isTemplate) TEMPLATE_EXTENSION else PROJECT_EXTENSION
         val normalizedName = sourceFileName.dropLast(extension.length)
         val cleanName = fileName(normalizedName, isTemplate).removeSuffix(extension)
-        if (!isTemplate && runCatching { OneDriveProjects.projectId(json) }.isSuccess) {
+        if (!isTemplate && runCatching { CloudProjects.projectId(json) }.isSuccess) {
             val existing = list(false).firstOrNull { runCatching { read(it) == json }.getOrDefault(false) }
             if (existing != null) return existing
         }
@@ -185,8 +185,8 @@ class ProjectStorage(context: Context) {
     @Synchronized fun readForCloud(entry: Entry): String {
         require(!entry.isTemplate)
         val json = read(entry)
-        if (runCatching { OneDriveProjects.projectId(json) }.isSuccess) return json
-        val updated = OneDriveProjects.ensureIdentity(json)
+        if (runCatching { CloudProjects.projectId(json) }.isSuccess) return json
+        val updated = CloudProjects.ensureIdentity(json)
         save(entry.displayName, false, updated, overwrite = true)
         return updated
     }

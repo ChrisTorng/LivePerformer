@@ -139,7 +139,7 @@ private fun PerformerScreen() {
     val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) }
     val looper = remember(context) { LoopController(context) }
     val projectStorage = remember(context) { ProjectStorage(context) }
-    val cloud = remember { OneDriveProjects() }
+    val cloud = remember(context) { CloudProjects(File(context.filesDir, "cloud-sync"), AndroidCloudCredentials(context)) }
     var showCloud by remember { mutableStateOf(false) }
     var projectSession by remember(projectStorage) { mutableStateOf(projectStorage.session()) }
     val loopState by looper.state.collectAsState()
@@ -388,20 +388,38 @@ private fun PerformerScreen() {
         }
     }
 
+    // Capture each saved revision in the durable local queue before attempting network I/O.
+    fun enqueueSavedProject(entry: ProjectStorage.Entry): String? {
+        if (!cloud.connected || entry.isTemplate) return null
+        return runCatching { cloud.enqueue(entry.fileName, projectStorage.read(entry)) }
+            .exceptionOrNull()?.let { "本機已儲存；無法加入同步佇列：" + it.message }
+    }
+
+    fun flushCloudQueue() {
+        if (!cloud.connected) return
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { cloud.flushPending() }
+                if (result.uploaded > 0) message = result.message
+            } catch (e: Exception) { message = "本機已儲存；稍後重試雲端同步：" + e.message }
+        }
+    }
+
+    fun importCloudRevision(revision: CloudProjects.Revision, content: String): String =
+        projectStorage.importExternal(revision.displayName.take(56) + " (" + revision.digest.take(12) + ").lvp", content).fileName
+
     fun updateCurrentProject(continueLoad: Boolean = false) {
         scope.launch {
             try {
                 val content = looper.exportDocument(false)
-                val saved = withContext(Dispatchers.IO) {
-                    projectStorage.updateCurrent(content)
+                val (saved, queueError) = withContext(Dispatchers.IO) {
+                    val entry = projectStorage.updateCurrent(content)
+                    entry to enqueueSavedProject(entry)
                 }
                 looper.markSavedIfUnchanged(content)
                 refreshProjectLibrary()
-                message = "已更新 " + saved.fileName
-                if (cloud.connected) scope.launch {
-                    try { withContext(Dispatchers.IO) { cloud.upload(saved.fileName, projectStorage.read(saved)) }; message = "已同步 " + saved.fileName }
-                    catch (e: Exception) { message = "本機已儲存；OneDrive 同步失敗：" + e.message }
-                }
+                message = queueError ?: ("已更新 " + saved.fileName)
+                if (queueError == null) flushCloudQueue()
                 if (continueLoad && !looper.needsSaveBeforeReplace()) {
                     val resume = pendingLoadAction
                     pendingLoadAction = null
@@ -811,17 +829,15 @@ private fun PerformerScreen() {
                 scope.launch {
                     try {
                         val content = looper.exportDocument(saveAsTemplate)
-                        val saved = withContext(Dispatchers.IO) {
-                            if (saveAsTemplate) projectStorage.saveAsTemplate(saveName, content)
+                        val (saved, queueError) = withContext(Dispatchers.IO) {
+                            val entry = if (saveAsTemplate) projectStorage.saveAsTemplate(saveName, content)
                             else projectStorage.saveAsProject(saveName, content)
+                            entry to enqueueSavedProject(entry)
                         }
                         refreshProjectLibrary()
                         if (!saveAsTemplate) looper.markSavedIfUnchanged(content)
-                        message = "已儲存 " + saved.fileName
-                        if (!saveAsTemplate && cloud.connected) scope.launch {
-                            try { withContext(Dispatchers.IO) { cloud.upload(saved.fileName, projectStorage.read(saved)) }; message = "已同步 " + saved.fileName }
-                            catch (e: Exception) { message = "本機已儲存；OneDrive 同步失敗：" + e.message }
-                        }
+                        message = queueError ?: ("已儲存 " + saved.fileName)
+                        if (queueError == null && !saveAsTemplate) flushCloudQueue()
                         saveError = null
                         showSaveDialog = false
                         if (saveBeforeLoad && !looper.needsSaveBeforeReplace()) {
@@ -842,16 +858,24 @@ private fun PerformerScreen() {
             }) { Text("取消") } }
         )
     }
+    LaunchedEffect(showProjectLibrary, showCloud, loopState.playing) {
+        if (!showCloud && !loopState.playing && cloud.connected) {
+            try {
+                val result = withContext(Dispatchers.IO) { cloud.synchronize(::importCloudRevision) }
+                if (result.downloaded > 0) refreshProjectLibrary()
+                if (result.downloaded + result.uploaded > 0) message = result.message
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { message = "雲端暫時無法同步；本機可正常使用：" + e.message }
+        }
+    }
     if (showCloud) {
-        OneDriveDialog(cloud, settings.getString("oneDriveClientId", "") ?: "",
-            onClientId = { settings.edit().putString("oneDriveClientId", it).apply() },
-            onDismiss = { showCloud = false },
-            upload = { val entry = projectStorage.list(false).firstOrNull { it.fileName == projectSession.currentProject } ?: error("請先儲存專案")
-                entry.fileName to projectStorage.readForCloud(entry) },
-            download = { revision, content ->
-                projectStorage.importExternal(revision.displayName + ".lvp", content)
-                Unit
-            }, onDownloaded = { refreshProjectLibrary(); message = "雲端版本已加入本機專案，未替換目前演奏" })
+        CloudSyncDialog(cloud, onDismiss = { showCloud = false },
+            upload = {
+                val entry = projectStorage.list(false).firstOrNull { it.fileName == projectSession.currentProject } ?: error("請先儲存專案")
+                Triple(entry.fileName, projectStorage.readForCloud(entry), entry.fileName)
+            },
+            download = ::importCloudRevision,
+            onDownloaded = { refreshProjectLibrary() })
     }
     if (showProjectLibrary) {
         val entries = remember(projectLibraryVersion) { projectStorage.list() }
@@ -1202,7 +1226,7 @@ private fun PerformerScreen() {
             ProjectKeySettings(loopState, looper)
             HorizontalDivider()
             Text("目前專案", style = MaterialTheme.typography.titleMedium)
-            OutlinedButton(onClick = { showCloud = true }) { Text("OneDrive 同步") }
+            OutlinedButton(onClick = { showCloud = true }) { Text("雲端同步") }
             Text((projectSession.currentProject?.removeSuffix(ProjectStorage.PROJECT_EXTENSION)
                 ?: "未命名專案（尚未指定儲存檔案）") +
                 if (looper.needsSaveBeforeReplace()) " · 尚未儲存變更" else "")

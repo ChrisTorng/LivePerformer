@@ -87,3 +87,9 @@ extern "C" JNIEXPORT jboolean JNICALL Java_tw_idv_christorng_liveperformer_deskt
     }
     return peak > 0.00001f ? JNI_TRUE : JNI_FALSE;
 }
+
+extern "C" JNIEXPORT void JNICALL Java_tw_idv_christorng_liveperformer_desktop_WindowsSynth_setGain(
+    JNIEnv*, jobject, jlong handle, jfloat value) {
+    auto e = from(handle);
+    if (e && std::isfinite(value)) fluid_synth_set_gain(e->synth, value);
+}
