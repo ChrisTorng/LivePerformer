@@ -44,7 +44,7 @@ fun ProjectKeySettings(state: LoopView, looper: LoopController) {
             val parts = value.split(":")
             looper.setProjectKey(parts[0].toInt(), parts[1])
         }, Modifier.fillMaxWidth())
-    val notes = (0..7).joinToString("  ") { MidiPitch.name(state.projectKey.pitch(3, it)) }
+    val notes = (0..7).joinToString("  ") { MidiPitch.name(state.projectKey.pitch(2, it)) }
     Text("Bass 預設：$notes", style = MaterialTheme.typography.bodySmall)
 }
 
@@ -70,7 +70,7 @@ fun MidiRoutingSettings(
     var confirmControlsPreset by remember { mutableStateOf(false) }
     var scaleMode by remember { mutableStateOf("major") }
     var key by remember { mutableIntStateOf(0) }
-    var octave by remember { mutableIntStateOf(2) }
+    var octave by remember { mutableIntStateOf(1) }
     var targetTrack by remember { mutableIntStateOf(state.selectedId) }
     val custom = remember { mutableStateListOf<String>() }
 
@@ -117,12 +117,12 @@ fun MidiRoutingSettings(
                 style = MaterialTheme.typography.bodySmall)
         }
         Text("專案調性：${state.projectKey.label} · Bass 預設 " +
-            (0..7).joinToString(" ") { MidiPitch.name(state.projectKey.pitch(3, it)) },
+            (0..7).joinToString(" ") { MidiPitch.name(state.projectKey.pitch(2, it)) },
             style = MaterialTheme.typography.bodySmall)
         Button(onClick = {
             editingId = null; feedback = ""; showEditor = true
             deviceKey = "*"; channel = "2"; kind = "note"; first = "44"; last = "51"
-            action = "scale"; followProjectKey = true; noteBase = "-1"; octave = 2; key = 0; scaleMode = "major"
+            action = "scale"; followProjectKey = true; noteBase = "-1"; octave = 1; key = 0; scaleMode = "major"
             targetTrack = state.tracks.firstOrNull { it.name.contains("Bass", true) ||
                 it.name.contains("貝斯") || it.category == "貝斯" }?.id ?: state.selectedId
         }, modifier = Modifier.fillMaxWidth()) { Text("新增路由") }
