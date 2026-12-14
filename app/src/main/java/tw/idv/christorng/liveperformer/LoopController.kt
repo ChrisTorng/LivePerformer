@@ -108,6 +108,14 @@ class LoopController(context: Context) {
             mpkPrefs.getInt("knobFirst:*", 2))
         return legacy.takeUnless { it == 1 }?.takeIf { it in 0..120 } ?: 2
     }
+    private var midiInputProfile = runCatching {
+        MidiInputProfile.parse(mpkPrefs.getString("inputProfile", "") ?: "")
+    }.getOrDefault(MidiInputProfile())
+    @Synchronized fun inputProfile(): MidiInputProfile = midiInputProfile
+    @Synchronized fun setInputProfile(profile: MidiInputProfile) {
+        midiInputProfile = profile
+        mpkPrefs.edit().putString("inputProfile", profile.json()).apply()
+    }
     private val appContext = context.applicationContext
     private val sessionFile = android.util.AtomicFile(java.io.File(appContext.filesDir, "loop-session.json"))
     private var audioCapture: AudioLoopCapture? = null
@@ -1442,9 +1450,10 @@ class LoopController(context: Context) {
         // MPK down joystick uses 0 at rest, 127 pushed down. Standard CC11
         // uses 127 for full expression and 0 for silence: invert at the input
         // boundary, then record/replay real standard MIDI CC11 values.
-        if (JoystickExpressionPolicy.needsNeutralExpression(event, routes.isNotEmpty())) {
-            val expression = JoystickExpressionPolicy.expressionValue(event.data2)
-            tracks.filter { it.id in keyboardDestinations(true) }.forEach {
+        if (routes.isEmpty() && event.kind == 0xb0 && event.data1 == 11 &&
+            midiInputProfile.matches(event.deviceName, event.channel)) {
+            val expression = midiInputProfile.expression(event.deviceName, event.channel, event.data2)
+            tracks.filter { it.id in keyboardDestinations(event.deviceName.contains("MPK", ignoreCase = true)) }.forEach {
                 dispatchToTrack(it, NativeEngine.CONTROLLER, 11, expression)
             }
             return

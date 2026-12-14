@@ -65,6 +65,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_tw_idv_christorng_liveperformer_deskt
         case 2: result = fluid_synth_cc(e->synth, channel, a, b); break;
         case 3: result = fluid_synth_program_select(e->synth, channel, e->font, a, b); break;
         case 4: result = fluid_synth_all_sounds_off(e->synth, channel); break;
+        case 5: result = fluid_synth_pitch_bend(e->synth, channel, a | (b << 7)); break;
     }
     return result == FLUID_OK ? JNI_TRUE : JNI_FALSE;
 }

@@ -508,6 +508,29 @@ private fun PerformerScreen() {
             } catch (e: Exception) { message = "MIDI 路由匯入失敗：${e.message}" }
         }
     }
+    var midiInputProfile by remember { mutableStateOf(looper.inputProfile()) }
+    val importInputProfile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                val profile = withContext(Dispatchers.IO) {
+                    val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use {
+                        val chars = CharArray(4097)
+                        var used = 0
+                        while (used < chars.size) {
+                            val n = it.read(chars, used, chars.size - used)
+                            if (n < 0) break
+                            used += n
+                        }
+                        String(chars, 0, used)
+                    } ?: error("無法讀取 MIDI 輸入設定")
+                    MidiInputProfile.parse(raw)
+                }
+                looper.setInputProfile(profile)
+                midiInputProfile = profile
+                message = "已套用 MIDI 輸入設定"
+            } catch (e: Exception) { message = "輸入設定匯入失敗：${e.message}" }
+        }
+    }
     val exportMidiRoutes = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -1354,6 +1377,23 @@ private fun PerformerScreen() {
             Text(message, style = MaterialTheme.typography.bodySmall)
                 MidiRoutingSettings(loopState, looper, midiDevices, onMessage = { message = it })
             } else if (settingsPage == SettingsPage.SYSTEM_MIDI) {
+            Text("CC11 表情：${midiInputProfile.deviceNameContains} / Ch${midiInputProfile.channel}")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("反轉 CC11")
+                Switch(checked = midiInputProfile.invertExpression, onCheckedChange = {
+                    midiInputProfile = midiInputProfile.copy(invertExpression = it)
+                    looper.setInputProfile(midiInputProfile)
+                })
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedButton(onClick = { importInputProfile.launch(arrayOf("application/json", "*/*")) }) { Text("匯入輸入設定") }
+                OutlinedButton(onClick = {
+                    midiInputProfile = MidiInputProfile()
+                    looper.setInputProfile(midiInputProfile)
+                    message = "已恢復 MPK 預設"
+                }) { Text("恢復 MPK 預設") }
+            }
+            Text(message, style = MaterialTheme.typography.bodySmall)
             MidiSystemPanel(midiDevices, midiLogs, midiClockTarget, sourceNumbers = midiSourceNumbers, onClockTarget = { id ->
                 midiClockTarget = id
                 midiInputRef.value?.setClockTarget(id)

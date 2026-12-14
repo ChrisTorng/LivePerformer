@@ -241,3 +241,10 @@ A GitHub Action can repackage the original archive as an ordinary ZIP: [Salamand
 - 主畫面鍵盤上方新增即時 MIDI 訊息，包括外接鍵盤與螢幕觸控的 Note On/Off、CC、Pitch Bend 等，不需要開啟系統設定檢視。
 - K7 改成節拍器**開關**（CC 值 ≥64 開、<64 關）。新預設與歷史「K7 節拍器音量」匯入設定皆改用開關；主畫面與專案設定移除節拍器音量滑桿。K8 維持主音量。
 - **驗證**：CI 建置與自動化測試不等同 Galaxy A25 5G 實機音量、延遲及外接 MIDI 的驗證。
+
+## v0.4.28 — 共用 MIDI 輸入設定（Android / Windows）
+
+- [MPK mini MKII 輸入設定](midi-profiles/akai-mpk-mini-mkii.input.json) 是 LivePerformer JSON，不是 AKAI Editor 專用硬體設定檔。硬體設定維持 X=Pitchbend、Y=CC 2、UP=1、DOWN=11、Keybed/Controls Ch1。
+- 兩平台內建相同設定；在系統設定的 MIDI 區可反轉/取消 CC11，匯入 JSON 或恢復預設。只比對指定裝置名稱和通道，其他 MIDI 裝置維持標準 CC11。Android 的明確 MIDI 路由優先。
+- Windows 加入 14-bit 即時 Pitch Bend，CC11 以標準值錄製/播放，僅表情的錄製保留舊音符。Windows 其他專案 MIDI 路由仍未完全對齊 Android。
+- 未在實機驗證，需確認兩平台 CI、搖桿回中、標準表情踏板與錄製播放。

@@ -16,6 +16,7 @@ kotlin {
     sourceSets.named("main") {
         kotlin.srcDir("../app/src/main/java")
         kotlin.include("tw/idv/christorng/liveperformer/PortableLoop.kt")
+        kotlin.include("tw/idv/christorng/liveperformer/MidiInputProfile.kt")
         kotlin.include("tw/idv/christorng/liveperformer/GmPrograms.kt")
         kotlin.include("tw/idv/christorng/liveperformer/CloudProjects.kt")
         kotlin.include("tw/idv/christorng/liveperformer/LoopMath.kt")
@@ -26,6 +27,7 @@ kotlin {
         kotlin.srcDir("../app/src/test/java")
         kotlin.include("tw/idv/christorng/liveperformer/ArrangementPlanTest.kt")
         kotlin.include("tw/idv/christorng/liveperformer/PortableLoopTest.kt")
+        kotlin.include("tw/idv/christorng/liveperformer/MidiInputProfileTest.kt")
         kotlin.include("tw/idv/christorng/liveperformer/CloudProjectsTest.kt")
     }
 }

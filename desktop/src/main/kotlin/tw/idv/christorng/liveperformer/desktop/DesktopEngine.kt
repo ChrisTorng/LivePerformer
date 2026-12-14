@@ -13,6 +13,19 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
     private val timer = Executors.newSingleThreadScheduledExecutor()
     private var input: MidiDevice? = null
     private var transmitter: Transmitter? = null
+    private val inputProfileFile = java.io.File(DesktopStorage.root, "midi-input.json")
+    private var midiInputProfile = runCatching { MidiInputProfile.parse(inputProfileFile.readText()) }
+        .getOrDefault(MidiInputProfile())
+    @Synchronized fun inputProfile() = midiInputProfile
+    @Synchronized fun setInputProfile(profile: MidiInputProfile) {
+        val temp = java.io.File.createTempFile("midi-input-", ".tmp", DesktopStorage.root)
+        try {
+            temp.writeText(profile.json())
+            java.nio.file.Files.move(temp.toPath(), inputProfileFile.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            midiInputProfile = profile
+        } finally { temp.delete() }
+    }
     private var project = initial
     private var selected = initial.selectedIndex()
     private var clips = readClips(initial)
@@ -127,10 +140,19 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
     }
     private fun finishCapture(endTick:Int=project.length-1) {
         val i=captureTrack
-        if(i!=null && take.any { it.type==0 && it.b>0 }) {
-            val last=maxOf(endTick,take.maxOfOrNull { it.tick } ?: 0).coerceIn(0,project.length-1)
-            val clip=PortableLoop.closeTake(take,last+1)
-            project.replace(i,clip); clips[i]=clip
+        if(i!=null) {
+            val hadNotes=take.any { it.type==0 && it.b>0 }
+            val expression=take.filter { it.type==2 && it.a==11 }
+            if(hadNotes || expression.isNotEmpty()) {
+                val last=maxOf(endTick,take.maxOfOrNull { it.tick } ?: 0).coerceIn(0,project.length-1)
+                val clip=if(hadNotes) PortableLoop.closeTake(take,last+1)
+                    else clips[i].filterNot { it.type==2 && it.a==11 } + expression
+                val normalized=if(expression.isEmpty()) clip else
+                    listOf(PortableMidiEvent(0,2,11,127)) + clip +
+                        PortableMidiEvent(project.length-1,2,11,127)
+                val sorted=normalized.sortedBy { it.tick }
+                project.replace(i,sorted); clips[i]=sorted
+            }
         }
         take.clear(); captureTrack=null; recording=false
     }
@@ -167,7 +189,7 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
         }
     }
     private fun silence(group: Int) {
-        for (i in group until group + 16) synth.channel(i).apply { controlChange(64,0); allSoundsOff(); controlChange(11,127) }
+        for (i in group until group + 16) synth.channel(i).apply { controlChange(64,0); allSoundsOff(); controlChange(11,127); pitchBend(0,64); controlChange(1,0) }
     }
     @Synchronized fun setProject(p: DesktopProject) {
         stop()
@@ -263,7 +285,7 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
             val tx=device.transmitter
             tx.receiver=object: Receiver {
                 override fun send(message: MidiMessage, timeStamp: Long) {
-                    if(message is ShortMessage) accept(message.channel,message.command,message.data1,message.data2)
+                    if(message is ShortMessage) accept(message.channel,message.command,message.data1,message.data2,info.name)
                 }
                 override fun close() {}
             }
@@ -271,7 +293,7 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
             status="MIDI: "+info.name
         } catch(e:Exception) { device.close(); throw e }
     }
-    @Synchronized fun accept(sourceChannel: Int, command: Int, a: Int, b: Int) {
+    @Synchronized fun accept(sourceChannel: Int, command: Int, a: Int, b: Int, deviceName: String = "") {
         if(a !in 0..127 || b !in 0..127) return
         if(playing) advance()
         val key=sourceChannel to a
@@ -285,6 +307,7 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
             on -> "Note On $a / $b"
             off -> "Note Off $a"
             command==ShortMessage.CONTROL_CHANGE -> "CC $a / $b"
+            command==ShortMessage.PITCH_BEND -> "Pitch Bend ${a or (b shl 7)}"
             else -> "$command / $a / $b"
         }
         val destinations=when {
@@ -292,13 +315,18 @@ class DesktopEngine(initial: DesktopProject): AutoCloseable {
             off -> owners.remove(key) ?: emptySet()
             else -> targets.toSet()
         }
+        if(command==ShortMessage.PITCH_BEND) {
+            for(i in destinations) if(project.midi(i)) channel(live,i).pitchBend(a,b)
+            return
+        }
         val type=when {
             on -> 0
             off -> 1
             command==ShortMessage.CONTROL_CHANGE -> 2
             else -> return
         }
-        val event=PortableMidiEvent(0,type,a,if(off) 0 else b)
+        val value = if(type==2 && a==11) midiInputProfile.expression(deviceName,sourceChannel,b) else b
+        val event=PortableMidiEvent(0,type,a,if(off) 0 else value)
         for(i in destinations) {
             if(!project.midi(i)) continue
             dispatch(live,i,event)

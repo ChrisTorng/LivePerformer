@@ -1,0 +1,6 @@
+{
+  "format": "liveperformer.midi-input.v1",
+  "deviceNameContains": "MPK",
+  "channel": 1,
+  "invertExpression": true
+}

@@ -21,12 +21,16 @@ import tw.idv.christorng.liveperformer.CloudProjects
 import java.awt.FileDialog
 import java.io.File
 import tw.idv.christorng.liveperformer.GmPrograms
+import tw.idv.christorng.liveperformer.MidiInputProfile
 
 fun main(args: Array<String>) {
     if (args.firstOrNull() == "--self-test") {
         val report = File(args.getOrNull(1) ?: error("Missing self-test report path"))
         WindowsSynth().use { synth ->
             synth.open(audio=false)
+            synth.channel(0).pitchBend(0,0)
+            synth.channel(0).pitchBend(127,127)
+            synth.channel(0).pitchBend(0,64)
             check(synth.verifyRenderedSound()) { "Native FluidSynth render failed" }
         }
         report.writeText("PASS: native DLL, bundled SoundFont and PCM render\n")
@@ -149,12 +153,32 @@ private fun desktopApp() = application {
                             }},confirmButton={TextButton(onClick={projectMenu=false}){Text("關閉")}})
                     }
                     if(systemMenu) {
+                        var midiProfile by remember { mutableStateOf(engine.inputProfile()) }
                         AlertDialog(onDismissRequest={systemMenu=false},title={Text("系統設定")},
                             text={Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                                 Text("音訊：FluidSynth / WASAPI")
                                 Text("主音量")
                                 Slider(stage.gain,{v->guarded{engine.setMasterGain(v)}},valueRange=0f..1.5f)
                                 Divider()
+                                Text("CC11 表情：${midiProfile.deviceNameContains} / Ch${midiProfile.channel}")
+                                Row { Text("反轉 CC11"); Switch(midiProfile.invertExpression, { v ->
+                                    guarded { val p=midiProfile.copy(invertExpression=v); engine.setInputProfile(p); midiProfile=p }
+                                }) }
+                                OutlinedButton(onClick={guarded {
+                                    val dialog=FileDialog(window,"匯入 MIDI 輸入設定",FileDialog.LOAD)
+                                    try {
+                                        dialog.isVisible=true
+                                        dialog.file?.let { name ->
+                                            val file=File(dialog.directory,name)
+                                            require(file.length()<=16384) { "MIDI 輸入設定過大" }
+                                            val p=MidiInputProfile.parse(file.readText())
+                                            engine.setInputProfile(p); midiProfile=p
+                                        }
+                                    } finally { dialog.dispose() }
+                                }}){Text("匯入輸入設定")}
+                                OutlinedButton(onClick={guarded {
+                                    val p=MidiInputProfile(); engine.setInputProfile(p); midiProfile=p
+                                }}){Text("恢復 MPK 預設")}
                                 Text("MIDI 輸入裝置")
                                 OutlinedButton(onClick={devices=engine.devices()}){Text("重新掃描")}
                                 devices.forEach { d -> OutlinedButton(onClick={guarded{engine.connect(d)}},modifier=Modifier.fillMaxWidth()){Text(d.name)} }

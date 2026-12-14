@@ -36,6 +36,7 @@ class WindowsSynth : AutoCloseable {
         fun controlChange(cc: Int,value: Int) = send(2,cc,value)
         fun programChange(bank: Int,program: Int) = send(3,bank,program)
         fun allSoundsOff() = send(4,0,0)
+        fun pitchBend(lsb: Int, msb: Int) = send(5,lsb,msb)
     }
     override fun close() {
         val h=handle
