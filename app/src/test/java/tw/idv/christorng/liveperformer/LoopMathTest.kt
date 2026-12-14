@@ -47,6 +47,18 @@ class LoopMathTest {
         }
     }
 
+    @Test fun durationQuantizationAvoidsDoubleTrimmingAndStretching() {
+        val length = LoopMath.loopTicks(2)
+        // Same duration, different phase relative to the grid.
+        assertEquals(480, LoopMath.quantizeNoteEnd(240, 130.0, 350.0, 16, length))
+        assertEquals(240, LoopMath.quantizeNoteEnd(0, 110.0, 370.0, 16, length))
+        // A very short played note must not disappear or become a full sixteenth.
+        assertEquals(270, LoopMath.quantizeNoteEnd(240, 245.0, 275.0, 16, length))
+        // Count-in pickup and end of fixed-length take.
+        assertEquals(240, LoopMath.quantizeNoteEnd(0, -100.0, 140.0, 16, length))
+        assertEquals(length - 1, LoopMath.quantizeNoteEnd(length - 240, length - 250.0, length - 5.0, 16, length))
+    }
+
     @Test fun supportedQuantizationsProduceCorrectStep() {
         assertEquals(960, LoopMath.quantizeStep(4))
         assertEquals(480, LoopMath.quantizeStep(8))
