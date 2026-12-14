@@ -209,6 +209,82 @@ class TapMultiRouteAndroidTest {
         }
     }
 
+    /** No sleeps, audio device, or scheduler jitter influence musical timestamps. */
+    private class FakeClock {
+        var ns = 10_000_000_000L
+        fun at(ms: Long) { ns = 10_000_000_000L + ms * 1_000_000L }
+    }
+
+    private fun pianoEvents(loop: LoopController): List<List<Int>> {
+        val tracks = org.json.JSONObject(loop.exportDocument(false)).getJSONArray("tracks")
+        val piano = (0 until tracks.length()).map { tracks.getJSONObject(it) }
+            .first { it.getString("name") == "鋼琴" }
+        val events = piano.getJSONArray("events")
+        return (0 until events.length()).map { i ->
+            val e = events.getJSONArray(i)
+            (0..3).map { e.getInt(it) }
+        }
+    }
+
+    private fun boundaryTest(block: (LoopController, FakeClock) -> Unit) {
+        val clock = FakeClock()
+        val loop = LoopController(InstrumentationRegistry.getInstrumentation().targetContext,
+            monotonicNow = { clock.ns }, startScheduler = false)
+        try {
+            loop.newProject(true)
+            loop.setBars(1)
+            loop.setBpm(120)
+            loop.setQuantization(8)
+            loop.setCountInEnabled(false)
+            block(loop, clock)
+        } finally {
+            loop.newProject(false)
+            loop.close()
+        }
+    }
+
+    @Test fun armedWhilePlayingUsesRelativePickupAndRelease() = boundaryTest { loop, clock ->
+        loop.playStop()
+        clock.at(1000); loop.recordPause()
+        clock.at(1800); loop.onMidi(NativeEngine.NOTE_ON, 0, 59, 100)
+        clock.at(1810); loop.onMidi(NativeEngine.NOTE_OFF, 0, 59, 0)
+        clock.at(1900); loop.onMidi(NativeEngine.NOTE_ON, 0, 60, 100)
+        clock.at(2150); loop.onMidi(NativeEngine.NOTE_OFF, 0, 60, 0)
+        loop.recordPause()
+        val notes = pianoEvents(loop)
+        assertEquals(listOf(listOf(0, NativeEngine.NOTE_ON, 60, 100),
+            listOf(480, NativeEngine.NOTE_OFF, 60, 0)), notes)
+    }
+
+    @Test fun continuousPickupBeforeBoundaryBelongsOnlyToNextPass() = boundaryTest { loop, clock ->
+        loop.recordPause(); loop.playStop()
+        clock.at(1900); loop.onMidi(NativeEngine.NOTE_ON, 0, 60, 100)
+        assertTrue(pianoEvents(loop).isEmpty())
+        clock.at(1950); loop.onMidi(NativeEngine.NOTE_OFF, 0, 60, 0)
+        clock.at(2010); loop.recordPause()
+        assertEquals(listOf(listOf(0, NativeEngine.NOTE_ON, 60, 100),
+            listOf(96, NativeEngine.NOTE_OFF, 60, 0)), pianoEvents(loop))
+    }
+
+    @Test fun previousPassNoteHeldAcrossBoundaryIsCutAndNeverCopied() = boundaryTest { loop, clock ->
+        loop.recordPause(); loop.playStop()
+        clock.at(1800); loop.onMidi(NativeEngine.NOTE_ON, 0, 60, 100)
+        clock.at(2150); loop.onMidi(NativeEngine.NOTE_OFF, 0, 60, 0)
+        loop.recordPause()
+        assertEquals(listOf(listOf(3360, NativeEngine.NOTE_ON, 60, 100),
+            listOf(3839, NativeEngine.NOTE_OFF, 60, 0)), pianoEvents(loop))
+    }
+
+    @Test fun countInPickupUsesSameSignedOrigin() = boundaryTest { loop, clock ->
+        loop.setCountInEnabled(true)
+        loop.recordPause(); loop.playStop()
+        clock.at(1900); loop.onMidi(NativeEngine.NOTE_ON, 0, 60, 100)
+        clock.at(2150); loop.onMidi(NativeEngine.NOTE_OFF, 0, 60, 0)
+        loop.recordPause()
+        assertEquals(listOf(listOf(0, NativeEngine.NOTE_ON, 60, 100),
+            listOf(480, NativeEngine.NOTE_OFF, 60, 0)), pianoEvents(loop))
+    }
+
     @Test fun independentRouteJsonIsAtomicAndLeavesNotesUnchanged() {
         val loop = controller()
         try {
