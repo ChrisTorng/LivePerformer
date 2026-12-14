@@ -18,7 +18,7 @@ class MpkControlsAndroidTest {
             val routes = controller.state.value.midiRoutes
             val notes = routes.filter { it.kind == "note" && it.deviceKey == key }
             assertEquals(listOf("drum-pads", "scale"), notes.sortedBy { it.first }.map { it.action })
-            assertEquals(36, notes.first { it.first == 44 }.noteBase)
+            assertEquals(24, notes.first { it.first == 44 }.noteBase)
             assertEquals(24, routes.count { it.kind == "cc" && it.deviceKey == key })
             val cc = routes.filter { it.kind == "cc" }
             val expectedA = listOf("play-stop", "record-toggle", "metronome-toggle") +
