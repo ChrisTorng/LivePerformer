@@ -236,6 +236,9 @@ class LoopController(context: Context) {
     private val pendingExpressionByTrack = mutableMapOf<Int, MutableList<Event>>()
     private val heldRecordingNotesByTrack = mutableMapOf<Int, MutableSet<Int>>()
     private val rawRecordingOnsets = mutableMapOf<Pair<Int, Int>, Double>()
+    private data class CarriedRelease(val onset: Event, val provisional: Event,
+        val rawStart: Double, val division: Int)
+    private val carriedReleases = mutableMapOf<Pair<Int, Int>, CarriedRelease>()
     private var armedTargets: Set<Int> = emptySet()
     private var recordingTargets: Set<Int> = emptySet()
     private val tapTracker = TapTempoTracker()
@@ -375,6 +378,7 @@ class LoopController(context: Context) {
         pendingExpressionByTrack.clear()
         heldRecordingNotesByTrack.clear()
         rawRecordingOnsets.clear()
+        carriedReleases.clear()
         recordingTargets = emptySet()
         armedTargets = emptySet()
         tapStartNs = 0L
@@ -432,6 +436,7 @@ class LoopController(context: Context) {
         pendingExpressionByTrack.clear()
         heldRecordingNotesByTrack.clear()
         rawRecordingOnsets.clear()
+        carriedReleases.clear()
         armedTargets = emptySet()
         recordingTargets = emptySet()
         tapStartNs = 0L
@@ -531,6 +536,7 @@ class LoopController(context: Context) {
             heldRecordingNotes.clear()
             heldRecordingNotesByTrack.clear()
             rawRecordingOnsets.clear()
+            carriedReleases.clear()
             takeHasNotesByTrack.clear()
             pendingExpressionByTrack.clear()
             armedTargets = emptySet()
@@ -748,7 +754,8 @@ class LoopController(context: Context) {
     private fun pianoNotes(t: Track, length: Int): List<LoopNoteView> {
         val active = mutableMapOf<Int, Event>()
         val result = mutableListOf<LoopNoteView>()
-        for (e in t.events.sortedWith(compareBy<Event> { it.tick }.thenBy { it.type })) {
+        val earlyReleases = mutableMapOf<Int, Event>()
+        for (e in t.events.sortedWith(compareBy<Event> { it.tick }.thenByDescending { it.type })) {
             if (e.type == NativeEngine.NOTE_ON && e.velocity > 0) {
                 // Repeated NoteOn terminates the preceding note.
                 active.put(e.note, e)?.let { old ->
@@ -758,16 +765,20 @@ class LoopController(context: Context) {
                 }
             } else if (e.type == NativeEngine.NOTE_OFF ||
                 (e.type == NativeEngine.NOTE_ON && e.velocity == 0)) {
-                active.remove(e.note)?.let { start ->
+                val start = active.remove(e.note)
+                if (start != null) {
                     result += LoopNoteView(start.tick.toFloat() / length,
                         (e.tick - start.tick).coerceAtLeast(1).toFloat() / length,
                         e.note, start.velocity)
-                }
+                } else if (e.note !in earlyReleases) earlyReleases[e.note] = e
             }
         }
         active.values.forEach { e ->
             result += LoopNoteView(e.tick.toFloat() / length,
                 (length - e.tick).coerceAtLeast(1).toFloat() / length, e.note, e.velocity)
+            val head = earlyReleases[e.note]
+            if (head != null && head.tick > 0)
+                result += LoopNoteView(0f, head.tick.toFloat() / length, e.note, e.velocity)
         }
         return result
     }
@@ -862,17 +873,28 @@ class LoopController(context: Context) {
     }
 
     /** Finalize a loop pass without disarming; silent passes preserve the old notes. */
-    private fun finishRecordingPass(at: Double) {
+    private fun finishRecordingPass(at: Double, continues: Boolean = false) {
         for (track in tracks.filter { it.id in recordingTargets && it.id in takeHasNotesByTrack }) {
             val heldForTrack = heldRecordingNotesByTrack[track.id].orEmpty()
             val length = LoopMath.loopTicks(bars, beatsPerBar, beatUnit)
             val end = LoopMath.quantize(at - recordStart, quantizeDivision, length)
             heldForTrack.forEach { note ->
-                val prior = track.events.lastOrNull {
+                val onset = track.events.lastOrNull {
                     it.type == NativeEngine.NOTE_ON && it.note == note
-                }?.tick ?: 0
-                track.events += Event(end.coerceAtLeast(prior + 1).coerceAtMost(length - 1),
-                    NativeEngine.NOTE_OFF, note, 0)
+                } ?: return@forEach
+                val rawStart = rawRecordingOnsets[track.id to note]
+                if (continues && rawStart != null) {
+                    // Keep the clip safe to replay while the real release is still unknown.
+                    val provisional = Event(length - 1, NativeEngine.NOTE_OFF, note, 0)
+                    track.events += provisional
+                    carriedReleases[track.id to note] = CarriedRelease(onset, provisional,
+                        rawStart, quantizeDivision)
+                } else if (rawStart != null) {
+                    appendRecordedRelease(track, onset, rawStart, at, quantizeDivision)
+                } else {
+                    track.events += Event(end.coerceAtLeast(onset.tick + 1).coerceAtMost(length - 1),
+                        NativeEngine.NOTE_OFF, note, 0)
+                }
             }
             track.events.sortWith(compareBy<Event> { it.tick }.thenByDescending { it.type })
             dirty = true
@@ -901,7 +923,13 @@ class LoopController(context: Context) {
         rawRecordingOnsets.clear()
         takeHasNotesByTrack.clear()
         pendingExpressionByTrack.clear()
-        preRollEvents.clear()
+        if (!continues) {
+            carriedReleases.keys.toList().forEach { (id, note) ->
+                tracks.firstOrNull { it.id == id }?.let { finishCarriedRelease(it, note, at) }
+            }
+            carriedReleases.clear()
+            preRollEvents.clear()
+        }
         takeHasNotes = false
     }
 
@@ -918,6 +946,7 @@ class LoopController(context: Context) {
         heldRecordingNotes.clear()
         heldRecordingNotesByTrack.clear()
         rawRecordingOnsets.clear()
+        carriedReleases.clear()
         takeHasNotesByTrack.clear()
         pendingExpressionByTrack.clear()
         preRollEvents.clear()
@@ -931,12 +960,72 @@ class LoopController(context: Context) {
         countInActive = false
     }
 
+    /** Off may be in the following cycle; a repeated pitch limits the duration
+     * so a previous release cannot cut off a later NoteOn. */
+    private fun appendRecordedRelease(track: Track, onset: Event, rawStart: Double,
+        rawEnd: Double, division: Int) {
+        val length = LoopMath.loopTicks(bars, beatsPerBar, beatUnit)
+        val end = LoopMath.quantizeNoteEndUnwrapped(onset.tick, rawStart, rawEnd, division, length)
+        val next = track.events.asSequence().filter {
+            it !== onset && it.type == NativeEngine.NOTE_ON && it.note == onset.note && it.velocity > 0
+        }.map { LoopMath.nextOccurrence(onset.tick.toDouble(), it.tick, length).toInt() }
+            .minOrNull() ?: (onset.tick + length)
+        track.events += Event(minOf(end, next) % length, NativeEngine.NOTE_OFF, onset.note, 0)
+    }
+
+    private fun finishCarriedRelease(track: Track, note: Int, at: Double): Boolean {
+        val carried = carriedReleases.remove(track.id to note) ?: return false
+        if (track.events.none { it === carried.onset } ||
+            track.events.none { it === carried.provisional }) return false
+        track.events.removeAll { it === carried.provisional }
+        appendRecordedRelease(track, carried.onset, carried.rawStart, at, carried.division)
+        track.events.sortWith(compareBy<Event> { it.tick }.thenByDescending { it.type })
+        dirty = true
+        hasUnsavedChanges = true
+        return true
+    }
+
+    private fun pendingEarlyNote(trackId: Int, note: Int): Boolean =
+        preRollEvents.lastOrNull {
+            it.trackId == trackId && it.note == note &&
+                (it.type == NativeEngine.NOTE_ON || it.type == NativeEngine.NOTE_OFF)
+        }?.let { it.type == NativeEngine.NOTE_ON && it.velocity > 0 } == true
+
+    /** While recording continuously, only new NoteOns in the half-grid pickup
+     * window belong to the next pass. Releases follow their original onset. */
+    private fun captureInput(track: Track, type: Int, note: Int, velocity: Int, position: Double) {
+        val down = type == NativeEngine.NOTE_ON && velocity > 0
+        val up = type == NativeEngine.NOTE_OFF || type == NativeEngine.NOTE_ON && velocity == 0
+        val length = LoopMath.loopTicks(bars, beatsPerBar, beatUnit)
+        val relative = position - recordStart
+        if ((down && LoopMath.isNextPassPreRoll(relative, length, quantizeDivision)) ||
+            (up && pendingEarlyNote(track.id, note))) {
+            preRollEvents += Captured(track.id, relative - length, type, note, velocity)
+        } else {
+            capture(track, type, note, velocity, position)
+        }
+    }
+
+    /** All queued event positions are relative to the upcoming downbeat,
+     * including a recording armed during an already running transport. */
+    private fun replayPreRoll() {
+        val queued = preRollEvents.toList()
+        preRollEvents.clear()
+        queued.forEach { e ->
+            tracks.firstOrNull { it.id == e.trackId && it.id in recordingTargets }?.let { track ->
+                capture(track, e.type, e.note, e.velocity, recordStart + e.position)
+            }
+        }
+    }
+
     private fun capture(track: Track, type: Int, note: Int, velocity: Int, position: Double) {
         if (type == NativeEngine.CONTROLLER && note == 11) {
             captureExpression(track, velocity, position)
             return
         }
         val length = LoopMath.loopTicks(bars, beatsPerBar, beatUnit)
+        val release = type == NativeEngine.NOTE_OFF || type == NativeEngine.NOTE_ON && velocity == 0
+        if (release && finishCarriedRelease(track, note, position)) return
         if (type == NativeEngine.NOTE_ON && velocity > 0 && track.id !in takeHasNotesByTrack) {
             // Replace, never overdub. Keep the previous recording through an empty pass.
             if (track.events.isNotEmpty()) {
@@ -950,6 +1039,7 @@ class LoopController(context: Context) {
                 NativeEngine.midi(NativeEngine.CONTROLLER, track.playbackChannel, 11, 127)
             heldRecordingNotesByTrack.remove(track.id)
             rawRecordingOnsets.keys.removeAll { it.first == track.id }
+            carriedReleases.keys.removeAll { it.first == track.id }
             // Do not cut off a live note that began just before the downbeat.
             takeHasNotesByTrack += track.id
         }
@@ -961,19 +1051,22 @@ class LoopController(context: Context) {
         val rawTick = position - recordStart
         val tick = LoopMath.quantize(rawTick, quantizeDivision, length)
         val onsetKey = track.id to note
-        val safeTick = if (normalizedType == NativeEngine.NOTE_OFF) {
-            val prior = track.events.lastOrNull {
-                it.type == NativeEngine.NOTE_ON && it.note == note
-            }?.tick ?: 0
-            val rawStart = rawRecordingOnsets.remove(onsetKey)
-            if (rawStart != null) LoopMath.quantizeNoteEnd(prior, rawStart, rawTick, quantizeDivision, length)
-            else tick.coerceAtLeast(prior + 1).coerceAtMost(length - 1)
-        } else tick
-        track.events += Event(safeTick, normalizedType, note, velocity.coerceIn(0, 127))
         if (normalizedType == NativeEngine.NOTE_ON) {
+            track.events += Event(tick, normalizedType, note, velocity.coerceIn(0, 127))
             held.add(note)
-            rawRecordingOnsets[onsetKey] = rawTick
-        } else held.remove(note)
+            rawRecordingOnsets[onsetKey] = position
+        } else if (normalizedType == NativeEngine.NOTE_OFF) {
+            val onset = track.events.lastOrNull {
+                it.type == NativeEngine.NOTE_ON && it.note == note
+            }
+            val rawStart = rawRecordingOnsets.remove(onsetKey)
+            if (onset != null && rawStart != null)
+                appendRecordedRelease(track, onset, rawStart, position, quantizeDivision)
+            else if (onset != null)
+                track.events += Event(tick.coerceAtLeast(onset.tick + 1).coerceAtMost(length - 1),
+                    NativeEngine.NOTE_OFF, note, 0)
+            held.remove(note)
+        }
         dirty = true
         hasUnsavedChanges = true
     }
@@ -1028,15 +1121,11 @@ class LoopController(context: Context) {
             recordArmed = false
             heldRecordingNotesByTrack.clear()
             rawRecordingOnsets.clear()
+            carriedReleases.clear()
             takeHasNotesByTrack.clear()
             pendingExpressionByTrack.clear()
             // Pick up a downbeat played slightly early, within half a quantization step.
-            preRollEvents.forEach { e ->
-                tracks.firstOrNull { it.id == e.trackId && it.id in recordingTargets }?.let { track ->
-                    capture(track, e.type, e.note, e.velocity, e.position)
-                }
-            }
-            preRollEvents.clear()
+            replayPreRoll()
         }
         // Finalize at every boundary but stay in Record. The next pass only
         // replaces existing content when its first new NoteOn arrives.
@@ -1045,9 +1134,10 @@ class LoopController(context: Context) {
             while (absoluteTick >= recordStart + length) {
                 if (audioTargets.isNotEmpty() && audioFinalizeNs == 0L)
                     audioFinalizeNs = clockNs + ((takeCompensationMs.coerceAtLeast(0f) + 80f) * 1_000_000).toLong()
-                finishRecordingPass(recordStart + length - 1)
+                finishRecordingPass(recordStart + length - 1, continues = midiRecordSession)
                 recordStart += length
-                recordingTargets = selectedMidiInputs()
+                recordingTargets = selectedMidiInputs() + preRollEvents.map { it.trackId }
+                replayPreRoll()
                 // A MIDI session remains active while changing destinations, even if
                 // no MIDI input is selected momentarily. Audio-only capture ends after its pass.
                 recordActive = midiRecordSession
@@ -1196,6 +1286,7 @@ class LoopController(context: Context) {
         takeHasNotes = false
         heldRecordingNotesByTrack.clear()
         rawRecordingOnsets.clear()
+        carriedReleases.clear()
         takeHasNotesByTrack.clear()
         pendingExpressionByTrack.clear()
         armedAt = if (playing) LoopMath.nextBoundary(absoluteTick,
@@ -1265,8 +1356,11 @@ class LoopController(context: Context) {
         if (track.isAudio) return
         advance(System.nanoTime())
         updateRecording()
-        heldRecordingNotesByTrack[id]?.toList()?.forEach { note ->
-            capture(track, NativeEngine.NOTE_OFF, note, 0, absoluteTick)
+        val pendingNotes = preRollEvents.filter { it.trackId == id }.map { it.note }
+            .filter { pendingEarlyNote(id, it) }
+        (heldRecordingNotesByTrack[id].orEmpty() + carriedReleases.keys.filter { it.first == id }
+            .map { it.second } + pendingNotes).forEach { note ->
+            captureInput(track, NativeEngine.NOTE_OFF, note, 0, absoluteTick)
         }
         if (id in recordingTargets && pendingExpressionByTrack[id]?.isNotEmpty() == true)
             capture(track, NativeEngine.CONTROLLER, 11, 127, absoluteTick)
@@ -1303,8 +1397,11 @@ class LoopController(context: Context) {
         if (recordActive) {
             (previous - selected).forEach { id ->
                 val track = tracks.firstOrNull { it.id == id && !it.isAudio } ?: return@forEach
-                heldRecordingNotesByTrack[id]?.toList()?.forEach { note ->
-                    capture(track, NativeEngine.NOTE_OFF, note, 0, absoluteTick)
+                val pendingNotes = preRollEvents.filter { it.trackId == id }.map { it.note }
+                    .filter { pendingEarlyNote(id, it) }
+                (heldRecordingNotesByTrack[id].orEmpty() + carriedReleases.keys.filter { it.first == id }
+                    .map { it.second } + pendingNotes).forEach { note ->
+                    captureInput(track, NativeEngine.NOTE_OFF, note, 0, absoluteTick)
                 }
             }
             if (selected.isNotEmpty()) midiRecordSession = true
@@ -1375,9 +1472,13 @@ class LoopController(context: Context) {
             (type == NativeEngine.CONTROLLER && a == 11)) {
             val note = a.coerceIn(0, 127)
             val velocity = b.coerceIn(0, 127)
-            if (recordActive && track.id in inputTargetIds) {
+            val up = type == NativeEngine.NOTE_OFF || type == NativeEngine.NOTE_ON && velocity == 0
+            if (recordActive && (track.id in inputTargetIds ||
+                    (up && (pendingEarlyNote(track.id, note) ||
+                        carriedReleases.containsKey(track.id to note) ||
+                        heldRecordingNotesByTrack[track.id]?.contains(note) == true)))) {
                 recordingTargets = recordingTargets + track.id
-                capture(track, type, note, velocity, absoluteTick)
+                captureInput(track, type, note, velocity, absoluteTick)
             } else if (tapStartNs != 0L && track.id in armedTargets) {
                 val position = (eventNs - tapStartNs) * bpm * LoopMath.PPQ / 60_000_000_000.0
                 if (position >= -LoopMath.preRollTicks(quantizeDivision) && position < 0.0)
@@ -1388,10 +1489,10 @@ class LoopController(context: Context) {
                 preRollEvents += Captured(track.id,
                     countInProgress - countInBars * LoopMath.barTicks(beatsPerBar, beatUnit),
                     type, note, velocity)
-            } else if (!countInActive && track.id in armedTargets &&
+            } else if (playing && recordArmed && !countInActive && track.id in armedTargets &&
                 absoluteTick >= armedAt - LoopMath.preRollTicks(quantizeDivision) &&
                 absoluteTick < armedAt) {
-                preRollEvents += Captured(track.id, absoluteTick, type, note, velocity)
+                preRollEvents += Captured(track.id, absoluteTick - armedAt, type, note, velocity)
             }
         }
         if (type == NativeEngine.NOTE_ON || type == NativeEngine.NOTE_OFF)
