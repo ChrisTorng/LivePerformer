@@ -70,7 +70,10 @@ data class LoopView(
  * not on Compose or the audio callback. Playback dispatch is best-effort (not
  * sample-accurate); all synthesis stays in the existing native Oboe callback.
  */
-class LoopController(context: Context) {
+class LoopController(context: Context,
+    private val monotonicNow: () -> Long = System::nanoTime,
+    private val startScheduler: Boolean = true
+) {
     private data class Event(val tick: Int, val type: Int, val note: Int, val velocity: Int)
     private data class Captured(val trackId: Int, val position: Double, val type: Int, val note: Int, val velocity: Int)
     private data class Track(
@@ -277,7 +280,7 @@ class LoopController(context: Context) {
     private var playing = false
     private var absoluteTick = 0.0
     private var lastScheduled = -0.01
-    private var clockNs = System.nanoTime()
+    private var clockNs = monotonicNow()
     private var recordArmed = false
     private var armedAt = 0.0
     private var recordActive = false
@@ -287,7 +290,7 @@ class LoopController(context: Context) {
     private val preRollEvents = mutableListOf<Captured>()
     private var takeHasNotes = false
     private var lastPublishNs = 0L
-    private var lastSaveNs = System.nanoTime()
+    private var lastSaveNs = monotonicNow()
     private var dirty = false
     private val mutableState: MutableStateFlow<LoopView>
     val state: StateFlow<LoopView> get() = mutableState
@@ -296,7 +299,7 @@ class LoopController(context: Context) {
         if (!restore()) installDemo()
         mutableState = MutableStateFlow(snapshot())
         scheduler.setRemoveOnCancelPolicy(true)
-        scheduler.scheduleAtFixedRate({ runCatching { tick() } }, 0, 4, TimeUnit.MILLISECONDS)
+        if (startScheduler) scheduler.scheduleAtFixedRate({ runCatching { tick() } }, 0, 4, TimeUnit.MILLISECONDS)
     }
 
     /** Two-bar C major -> A minor groove. The second bar has different drums and bass. */
@@ -397,7 +400,7 @@ class LoopController(context: Context) {
         countInActive = false
         absoluteTick = 0.0
         lastScheduled = -0.01
-        clockNs = System.nanoTime()
+        clockNs = monotonicNow()
         tracks.clear()
         midiRoutes.clear()
         nextMidiRouteId = 1
@@ -445,7 +448,7 @@ class LoopController(context: Context) {
         physicalKeybed.clear()
         absoluteTick = 0.0
         lastScheduled = -0.01
-        clockNs = System.nanoTime()
+        clockNs = monotonicNow()
         clockSender?.invoke(0xfc)
         installDemo()
         refreshPrograms()
@@ -545,7 +548,7 @@ class LoopController(context: Context) {
             physicalKeybed.clear()
             absoluteTick = 0.0
             lastScheduled = -0.01
-            clockNs = System.nanoTime()
+            clockNs = monotonicNow()
         }
         bars = newBars
         beatsPerBar = newNumerator
@@ -742,7 +745,7 @@ class LoopController(context: Context) {
             return
         }
         dirty = false
-        lastSaveNs = System.nanoTime()
+        lastSaveNs = monotonicNow()
     }
 
     private fun pianoNotes(t: Track, length: Int): List<LoopNoteView> {
@@ -816,7 +819,7 @@ class LoopController(context: Context) {
 
     private fun publish() {
         mutableState.value = snapshot()
-        lastPublishNs = System.nanoTime()
+        lastPublishNs = monotonicNow()
     }
     private fun changed() {
         hasUnsavedChanges = true
@@ -1088,7 +1091,7 @@ class LoopController(context: Context) {
     }
 
     @Synchronized private fun tick() {
-        val now = System.nanoTime()
+        val now = monotonicNow()
         if (tapStartNs == 0L && tapTracker.tapCount > 0 && now - lastTapNs > 2_000_000_000L) tapTracker.reset()
         advance(now)
         updateRecording()
@@ -1166,9 +1169,10 @@ class LoopController(context: Context) {
         if (calibratingInput) return
         tapStartNs = 0L
         tapTracker.reset()
-        val now = System.nanoTime()
+        val now = monotonicNow()
         advance(now)
         if (playing) {
+            updateRecording()
             if (recordActive || recordArmed || audioTargets.isNotEmpty()) stopRecord(absoluteTick)
             playing = false
             countInActive = false
@@ -1211,7 +1215,8 @@ class LoopController(context: Context) {
         if (calibratingInput) return
         if (!recordArmed && !recordActive &&
             tracks.none { it.id in inputTargetIds }) return
-        advance(System.nanoTime())
+        advance(monotonicNow())
+        updateRecording()
         if (recordActive || recordArmed) {
             stopRecord(absoluteTick)
             changed()
@@ -1296,13 +1301,13 @@ class LoopController(context: Context) {
     private fun releaseLiveTrack(id: Int) {
         val track = tracks.firstOrNull { it.id == id } ?: return
         if (track.isAudio) return
-        advance(System.nanoTime())
+        advance(monotonicNow())
         updateRecording()
         val pendingNotes = preRollEvents.filter { it.trackId == id }.map { it.note }
             .filter { pendingEarlyNote(id, it) }
-        (heldRecordingNotesByTrack[id].orEmpty() + pendingNotes).forEach { note ->
+        if (recordActive) (heldRecordingNotesByTrack[id].orEmpty() + pendingNotes).forEach { note ->
             captureInput(track, NativeEngine.NOTE_OFF, note, 0, absoluteTick)
-        }
+        } else preRollEvents.removeAll { it.trackId == id }
         if (id in recordingTargets && pendingExpressionByTrack[id]?.isNotEmpty() == true)
             capture(track, NativeEngine.CONTROLLER, 11, 127, absoluteTick)
         NativeEngine.midi(NativeEngine.CONTROLLER, track.channel, 64, 0)
@@ -1328,7 +1333,7 @@ class LoopController(context: Context) {
     /** Input selection is authoritative for MIDI capture. Pass participants are retained
      * only to finalize their notes/expression and suppress their old take until the boundary. */
     private fun syncRecordingInputs(previous: Set<Int>) {
-        advance(System.nanoTime())
+        advance(monotonicNow())
         val selected = selectedMidiInputs()
         if (recordArmed) {
             armedTargets = armedTargets.filter { id -> tracks.any { it.id == id && it.isAudio } }.toSet() + selected
@@ -1405,7 +1410,7 @@ class LoopController(context: Context) {
             setTrackVolume(track.id, b)
             return
         }
-        val eventNs = System.nanoTime()
+        val eventNs = monotonicNow()
         advance(eventNs)
         updateRecording()
         if (type == NativeEngine.NOTE_ON || type == NativeEngine.NOTE_OFF ||
@@ -1826,7 +1831,7 @@ class LoopController(context: Context) {
 
     /** Four taps set tempo; a stopped armed session starts on the next predicted beat. */
     @Synchronized fun tapTempo(nowMillis: Long = android.os.SystemClock.elapsedRealtime()): Int? {
-        val nowNs = System.nanoTime()
+        val nowNs = monotonicNow()
         if (tapStartNs != 0L && recordArmed && !playing) {
             advance(nowNs)
             publish()
@@ -1869,7 +1874,7 @@ class LoopController(context: Context) {
     }
 
     @Synchronized fun setBpm(value: Int) {
-        advance(System.nanoTime())
+        advance(monotonicNow())
         // An in-progress PCM take has a fixed sample count. Never stop a take just
         // because TAP changed tempo. An armed but not yet started audio take is safe.
         if (audioTargets.isNotEmpty()) return
@@ -1917,7 +1922,7 @@ class LoopController(context: Context) {
         trimBeyondLoop()
         absoluteTick = 0.0
         lastScheduled = -0.01
-        clockNs = System.nanoTime()
+        clockNs = monotonicNow()
         NativeEngine.midi(NativeEngine.ALL_SOUNDS_OFF, 0, 0, 0)
         changed()
     }
