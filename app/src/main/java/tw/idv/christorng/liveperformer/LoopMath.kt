@@ -33,14 +33,23 @@ object LoopMath {
 
     /** Align the release after applying the onset's displacement. Short articulations
      * whose rounded duration would be zero retain their played duration. */
-    fun quantizeNoteEnd(start: Int, rawStart: Double, rawEnd: Double, division: Int, length: Int): Int {
-        require(start in 0 until length)
+    fun quantizeNoteEnd(start: Int, rawStart: Double, rawEnd: Double, division: Int, length: Int): Int =
+        quantizeNoteEndUnwrapped(start, rawStart, rawEnd, division, length).coerceAtMost(length - 1)
+
+    /** A loop note may release in the next cycle. Limit a single repeated note to
+     * less than one loop so its next occurrence can always retrigger safely. */
+    fun quantizeNoteEndUnwrapped(start: Int, rawStart: Double, rawEnd: Double, division: Int, length: Int): Int {
+        require(length > 1 && start in 0 until length)
         val duration = (rawEnd - rawStart).coerceAtLeast(0.0)
         val step = quantizeStep(division)
         val rounded = (duration / step).roundToInt() * step
         val ticks = if (rounded == 0) duration.roundToInt().coerceAtLeast(1) else rounded
-        return (start + ticks).coerceAtMost(length - 1)
+        return start + ticks.coerceIn(1, length - 1)
     }
+
+    /** A NoteOn in the final half-grid belongs to tick zero of the next pass. */
+    fun isNextPassPreRoll(position: Double, length: Int, division: Int): Boolean =
+        isCountInPreRoll(position, length, division)
 
     fun nextBoundary(position: Double, length: Int): Double {
         val cycle = floor(position / length)
