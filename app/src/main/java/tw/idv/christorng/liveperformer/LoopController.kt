@@ -235,6 +235,7 @@ class LoopController(context: Context) {
      * never erase existing notes, and a later first NoteOn cannot erase the curve. */
     private val pendingExpressionByTrack = mutableMapOf<Int, MutableList<Event>>()
     private val heldRecordingNotesByTrack = mutableMapOf<Int, MutableSet<Int>>()
+    private val rawRecordingOnsets = mutableMapOf<Pair<Int, Int>, Double>()
     private var armedTargets: Set<Int> = emptySet()
     private var recordingTargets: Set<Int> = emptySet()
     private val tapTracker = TapTempoTracker()
@@ -373,6 +374,7 @@ class LoopController(context: Context) {
         takeHasNotesByTrack.clear()
         pendingExpressionByTrack.clear()
         heldRecordingNotesByTrack.clear()
+        rawRecordingOnsets.clear()
         recordingTargets = emptySet()
         armedTargets = emptySet()
         tapStartNs = 0L
@@ -429,6 +431,7 @@ class LoopController(context: Context) {
         takeHasNotesByTrack.clear()
         pendingExpressionByTrack.clear()
         heldRecordingNotesByTrack.clear()
+        rawRecordingOnsets.clear()
         armedTargets = emptySet()
         recordingTargets = emptySet()
         tapStartNs = 0L
@@ -527,6 +530,7 @@ class LoopController(context: Context) {
             preRollEvents.clear()
             heldRecordingNotes.clear()
             heldRecordingNotesByTrack.clear()
+            rawRecordingOnsets.clear()
             takeHasNotesByTrack.clear()
             pendingExpressionByTrack.clear()
             armedTargets = emptySet()
@@ -894,6 +898,7 @@ class LoopController(context: Context) {
         }
         heldRecordingNotes.clear()
         heldRecordingNotesByTrack.clear()
+        rawRecordingOnsets.clear()
         takeHasNotesByTrack.clear()
         pendingExpressionByTrack.clear()
         preRollEvents.clear()
@@ -912,6 +917,7 @@ class LoopController(context: Context) {
         }
         heldRecordingNotes.clear()
         heldRecordingNotesByTrack.clear()
+        rawRecordingOnsets.clear()
         takeHasNotesByTrack.clear()
         pendingExpressionByTrack.clear()
         preRollEvents.clear()
@@ -943,6 +949,7 @@ class LoopController(context: Context) {
             if (pendingExpressionByTrack[track.id].isNullOrEmpty())
                 NativeEngine.midi(NativeEngine.CONTROLLER, track.playbackChannel, 11, 127)
             heldRecordingNotesByTrack.remove(track.id)
+            rawRecordingOnsets.keys.removeAll { it.first == track.id }
             // Do not cut off a live note that began just before the downbeat.
             takeHasNotesByTrack += track.id
         }
@@ -951,16 +958,22 @@ class LoopController(context: Context) {
             NativeEngine.NOTE_OFF else type
         val held = heldRecordingNotesByTrack.getOrPut(track.id) { mutableSetOf() }
         if (normalizedType == NativeEngine.NOTE_OFF && note !in held) return
-        val tick = LoopMath.quantize(position - recordStart, quantizeDivision, length)
+        val rawTick = position - recordStart
+        val tick = LoopMath.quantize(rawTick, quantizeDivision, length)
+        val onsetKey = track.id to note
         val safeTick = if (normalizedType == NativeEngine.NOTE_OFF) {
             val prior = track.events.lastOrNull {
                 it.type == NativeEngine.NOTE_ON && it.note == note
             }?.tick ?: 0
-            tick.coerceAtLeast(prior + 1).coerceAtMost(length - 1)
+            val rawStart = rawRecordingOnsets.remove(onsetKey)
+            if (rawStart != null) LoopMath.quantizeNoteEnd(prior, rawStart, rawTick, quantizeDivision, length)
+            else tick.coerceAtLeast(prior + 1).coerceAtMost(length - 1)
         } else tick
         track.events += Event(safeTick, normalizedType, note, velocity.coerceIn(0, 127))
-        if (normalizedType == NativeEngine.NOTE_ON) held.add(note)
-        else held.remove(note)
+        if (normalizedType == NativeEngine.NOTE_ON) {
+            held.add(note)
+            rawRecordingOnsets[onsetKey] = rawTick
+        } else held.remove(note)
         dirty = true
         hasUnsavedChanges = true
     }
@@ -1014,6 +1027,7 @@ class LoopController(context: Context) {
             }
             recordArmed = false
             heldRecordingNotesByTrack.clear()
+            rawRecordingOnsets.clear()
             takeHasNotesByTrack.clear()
             pendingExpressionByTrack.clear()
             // Pick up a downbeat played slightly early, within half a quantization step.
@@ -1181,6 +1195,7 @@ class LoopController(context: Context) {
         preRollEvents.clear()
         takeHasNotes = false
         heldRecordingNotesByTrack.clear()
+        rawRecordingOnsets.clear()
         takeHasNotesByTrack.clear()
         pendingExpressionByTrack.clear()
         armedAt = if (playing) LoopMath.nextBoundary(absoluteTick,
@@ -1541,7 +1556,7 @@ class LoopController(context: Context) {
             }
             if (bass != null) {
                 val velocity = if (event.kind == 0x90) event.data2 else 0
-                val pitch = projectKey.pitch(3, event.data1 - 44)
+                val pitch = projectKey.pitch(2, event.data1 - 44)
                 if (down && noteSource != null)
                     routedHeldNotes.getOrPut(noteSource) { mutableListOf() }.add(bass.id to pitch)
                 dispatchToTrack(bass, if (velocity > 0) NativeEngine.NOTE_ON
@@ -1678,14 +1693,14 @@ class LoopController(context: Context) {
             }
             if (existingBass == null) {
                 if (!putMidiRoute(null, deviceKey, 1, "note", 44, 51,
-                        bass.id, "scale", 36, "major", followProjectKey = true)) return false
+                        bass.id, "scale", 24, "major", followProjectKey = true)) return false
             } else if (existingBass.first == 44 && existingBass.last == 51 &&
                 existingBass.trackId == bass.id && existingBass.action == "note" &&
                 existingBass.noteBase == -1) {
                 // Migrate only the unmodified old passthrough default.
                 if (!putMidiRoute(existingBass.id, existingBass.deviceKey,
                         existingBass.channel, "note", 44, 51, bass.id,
-                        "scale", 36, "major", followProjectKey = true)) return false
+                        "scale", 24, "major", followProjectKey = true)) return false
             }
             // Existing custom key, scale or individual note map is preserved.
         }
