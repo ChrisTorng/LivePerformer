@@ -275,6 +275,20 @@ class TapMultiRouteAndroidTest {
             listOf(3839, NativeEngine.NOTE_OFF, 60, 0)), pianoEvents(loop))
     }
 
+    @Test fun tapPickupUsesFifthBeatAsSignedOrigin() = boundaryTest { loop, clock ->
+        loop.recordPause()
+        for (ms in listOf(0L, 500L, 1000L, 1500L)) {
+            clock.at(ms)
+            loop.tapTempo(1000L + ms)
+        }
+        assertTrue(loop.state.value.tapStartPending)
+        clock.at(1900); loop.onMidi(NativeEngine.NOTE_ON, 0, 60, 100)
+        clock.at(2150); loop.onMidi(NativeEngine.NOTE_OFF, 0, 60, 0)
+        loop.recordPause()
+        assertEquals(listOf(listOf(0, NativeEngine.NOTE_ON, 60, 100),
+            listOf(480, NativeEngine.NOTE_OFF, 60, 0)), pianoEvents(loop))
+    }
+
     @Test fun countInPickupUsesSameSignedOrigin() = boundaryTest { loop, clock ->
         loop.setCountInEnabled(true)
         loop.recordPause(); loop.playStop()
