@@ -31,6 +31,17 @@ object LoopMath {
         return if (wrap && nearest >= length) 0 else nearest.coerceIn(0, length - 1)
     }
 
+    /** Align the release after applying the onset's displacement. Short articulations
+     * whose rounded duration would be zero retain their played duration. */
+    fun quantizeNoteEnd(start: Int, rawStart: Double, rawEnd: Double, division: Int, length: Int): Int {
+        require(start in 0 until length)
+        val duration = (rawEnd - rawStart).coerceAtLeast(0.0)
+        val step = quantizeStep(division)
+        val rounded = (duration / step).roundToInt() * step
+        val ticks = if (rounded == 0) duration.roundToInt().coerceAtLeast(1) else rounded
+        return (start + ticks).coerceAtMost(length - 1)
+    }
+
     fun nextBoundary(position: Double, length: Int): Double {
         val cycle = floor(position / length)
         return if (position - cycle * length < 0.001) cycle * length else (cycle + 1) * length
