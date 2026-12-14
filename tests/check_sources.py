@@ -232,7 +232,7 @@ assert 'firstKnobCc: Int = 2' in looper
 assert 'if (number <= 27) "press-toggle" else "absolute"' in looper
 assert 'CC 2–9（目前硬體 K1–K8）' in routing_ui
 assert 'followProjectKey' in routing_ui and 'ProjectKeySettings' in routing_ui
-assert 'projectKey.pitch(3, event.data1 - 44)' in looper
+assert 'projectKey.pitch(2, event.data1 - 44)' in looper
 print('PASS: v0.4.11 MPK editor-sourced CC2–9 knobs, separate physical CC A/B modes and joystick')
 
 
