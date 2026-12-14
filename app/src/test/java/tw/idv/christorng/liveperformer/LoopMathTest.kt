@@ -59,6 +59,27 @@ class LoopMathTest {
         assertEquals(length - 1, LoopMath.quantizeNoteEnd(length - 240, length - 250.0, length - 5.0, 16, length))
     }
 
+    @Test fun nextPassStartsExactlyAtTheLastHalfGrid() {
+        for (meter in listOf(2 to 4, 3 to 4, 4 to 4, 6 to 8)) {
+            val length = LoopMath.loopTicks(1, meter.first, meter.second)
+            for (division in LoopMath.supportedQuantization) {
+                val edge = length - LoopMath.preRollTicks(division).toDouble()
+                assertFalse(LoopMath.isNextPassPreRoll(edge - 0.01, length, division))
+                assertTrue(LoopMath.isNextPassPreRoll(edge, length, division))
+                assertTrue(LoopMath.isNextPassPreRoll(length - 0.01, length, division))
+                assertFalse(LoopMath.isNextPassPreRoll(length.toDouble(), length, division))
+                assertEquals(0, LoopMath.quantize(edge - length, division, length))
+            }
+        }
+    }
+
+    @Test fun heldNoteAlwaysStopsAtLoopEndEvenWhenOnsetShiftedBackward() {
+        val length = LoopMath.loopTicks(1)
+        assertEquals(length - 1, LoopMath.quantizeNoteEnd(length - 480,
+            length - 241.0, length + 1.0, 8, length))
+        assertEquals(480, LoopMath.quantizeNoteEnd(0, -192.0, 288.0, 8, length))
+    }
+
     @Test fun supportedQuantizationsProduceCorrectStep() {
         assertEquals(960, LoopMath.quantizeStep(4))
         assertEquals(480, LoopMath.quantizeStep(8))
