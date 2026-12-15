@@ -35,12 +35,18 @@ object LoopMath {
      * whose rounded duration would be zero retain their played duration. */
     fun quantizeNoteEnd(start: Int, rawStart: Double, rawEnd: Double, division: Int, length: Int): Int {
         require(start in 0 until length)
+        // A physically held note at the loop boundary ends there, regardless of onset shift.
+        if (rawEnd >= length) return length - 1
         val duration = (rawEnd - rawStart).coerceAtLeast(0.0)
         val step = quantizeStep(division)
         val rounded = (duration / step).roundToInt() * step
         val ticks = if (rounded == 0) duration.roundToInt().coerceAtLeast(1) else rounded
         return (start + ticks).coerceAtMost(length - 1)
     }
+
+    /** The last half-grid of a running pass belongs to the next downbeat. */
+    fun isNextPassPreRoll(position: Double, length: Int, division: Int): Boolean =
+        isCountInPreRoll(position, length, division)
 
     fun nextBoundary(position: Double, length: Int): Double {
         val cycle = floor(position / length)
