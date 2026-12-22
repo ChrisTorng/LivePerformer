@@ -62,7 +62,10 @@ data class LoopView(
     val projectKey: ProjectKey = ProjectKey(),
     val recordingInputIds: Set<Int> = emptySet(),
     val tapStartPending: Boolean = false,
-    val tempoLocked: Boolean = false
+    val tempoLocked: Boolean = false,
+    val tempoRatio: Double = 1.0,
+    val minMidiVelocity: Int = 64,
+    val monitorOctaves: Int = 0
 )
 
 /**
@@ -176,7 +179,7 @@ class LoopController(context: Context,
     @Volatile var audioError: String? = null
         private set
     private fun loopNs(): Long = (LoopMath.loopTicks(bars, beatsPerBar, beatUnit) *
-        60_000_000_000.0 / (bpm * LoopMath.PPQ)).toLong()
+        60_000_000_000.0 / (effectiveBpm * LoopMath.PPQ)).toLong()
     private fun loopSamples(): Int = (loopNs() / 1e9 * LoopPcm.RATE).toInt()
     private fun cancelAudio() {
         NativeEngine.setMonitorGain(0f)
@@ -213,7 +216,7 @@ class LoopController(context: Context,
         }
         if (playing && !countInActive) {
             val position = absoluteTick % LoopMath.loopTicks(bars, beatsPerBar, beatUnit)
-            val elapsed = (position * 60_000_000_000.0 / (bpm * LoopMath.PPQ)).toLong()
+            val elapsed = (position * 60_000_000_000.0 / (effectiveBpm * LoopMath.PPQ)).toLong()
             NativeEngine.setAudioClock(clockNs - elapsed, loopNs())
         } else NativeEngine.setAudioClock(0, 0)
     }
@@ -263,6 +266,13 @@ class LoopController(context: Context,
         Thread(command, "LivePerformer-Loop").apply { priority = Thread.MAX_PRIORITY - 1 }
     }
     private var bpm = 120
+    private var tempoRatio = 1.0
+    private var minMidiVelocity = 64
+    private var monitorOctaves = 0 // 0 follows system setting.
+    private val effectiveBpm: Double get() = bpm * tempoRatio
+    // PCM is not time-stretched by the native mixer; do not truncate existing takes.
+    private fun relativeTempoLocked() = audioTargets.isNotEmpty() ||
+        tracks.any { it.isAudio && (it.pcm.isNotEmpty() || it.id in armedTargets) }
     private var bars = 2
     private var beatsPerBar = 4
     private var beatUnit = 4
@@ -308,6 +318,9 @@ class LoopController(context: Context,
         nextMidiRouteId = 1
         projectKey = ProjectKey()
         bpm = 120
+        tempoRatio = 1.0
+        minMidiVelocity = 64
+        monitorOctaves = 0
         bars = 2
         beatsPerBar = 4
         beatUnit = 4
@@ -389,6 +402,9 @@ class LoopController(context: Context,
         routedHeldNotes.clear()
         physicalKeybed.clear()
         bpm = 120
+        tempoRatio = 1.0
+        minMidiVelocity = 64
+        monitorOctaves = 0
         bars = 2
         beatsPerBar = 4
         beatUnit = 4
@@ -556,6 +572,9 @@ class LoopController(context: Context,
         quantizeDivision = root.optInt("quantizeDivision", 16)
             .takeIf { it in LoopMath.supportedQuantization } ?: 16
         bpm = root.optInt("bpm", 120).coerceIn(40, 240)
+        tempoRatio = 1.0 // Performance adjustment is not the saved base tempo.
+        minMidiVelocity = root.optInt("minMidiVelocity", 64).coerceIn(1, 127)
+        monitorOctaves = root.optInt("monitorOctaves", 0).takeIf { it == 0 || it in 2..4 } ?: 0
         metronome = root.optBoolean("metronome", true)
         metronomeVolume = root.optInt("metronomeVolume", 100).coerceIn(0, 127)
         countInEnabled = root.optBoolean("countInEnabled", true)
@@ -601,7 +620,7 @@ class LoopController(context: Context,
     private fun decodeMidiRoutes(routeArray: JSONArray): List<MidiRoute> {
         val importedRoutes = mutableListOf<MidiRoute>()
         require(routeArray.length() <= 64) { "MIDI 路由超過上限" }
-        val knownActions = setOf("note", "scale", "custom", "drum-pads", "volume", "pan", "master", "metronome-volume", "select-track", "tap-tempo", "tap-record",
+        val knownActions = setOf("note", "scale", "custom", "drum-pads", "volume", "pan", "master", "metronome-volume", "tempo-ratio", "select-track", "tap-tempo", "tap-record",
             "mute", "solo", "play-stop", "record-toggle", "metronome-toggle", "next-track",
             "slot-volume", "slot-mute", "slot-solo", "mute-all")
         for (index in 0 until routeArray.length()) {
@@ -613,10 +632,15 @@ class LoopController(context: Context,
             val ch = item.optInt("channel", -1)
             val trackId = item.optInt("trackId")
             val source = item.optString("deviceKey", "*")
-            val action = if (originalAction == "metronome-volume") "metronome-toggle" else if (originalAction == "slot-volume" && kind == "cc" &&
-                ch == 0 && trackId == 0 && item.optInt("noteBase", -1) == 6 &&
-                first == last && first == defaultKnobFirstCc(source) + 6)
-                "metronome-toggle" else originalAction
+            val legacyK7 = kind == "cc" && ch == 0 && trackId == 0 &&
+                first == last && first == defaultKnobFirstCc(source) + 6 &&
+                (source == "*" || source.contains("mpk", ignoreCase = true)) &&
+                (originalAction == "metronome-volume" ||
+                    originalAction == "metronome-toggle" && item.optString("ccMode") == "absolute" ||
+                    originalAction == "slot-volume" && item.optInt("noteBase", -1) == 6)
+            val action = if (legacyK7) "tempo-ratio"
+                else if (originalAction == "metronome-volume") "metronome-toggle"
+                else originalAction
             require(kind in setOf("note", "cc", "program") &&
                 action in knownActions && first in 0..127 && last in first..127 &&
                 ch in -1..15 && item.optString("deviceKey", "*").length <= 256) {
@@ -628,10 +652,11 @@ class LoopController(context: Context,
                 mapArray.length() == last - first + 1)) { "自訂 MIDI 音符映射長度不符" }
             val map = (0 until mapArray.length()).map { mapArray.getInt(it) }
             require(map.all { it in -1..127 }) { "自訂 MIDI 音高無效" }
-            val ccMode = if (action == "metronome-toggle" &&
+            val ccMode = if (action == "tempo-ratio") "absolute" else if (action == "metronome-toggle" &&
                 originalAction != "metronome-toggle") "absolute"
                 else item.optString("ccMode", "legacy")
             require(ccMode in MidiRoute.ccModes) { "CC 觸發模式無效" }
+            if (action == "tempo-ratio") require(kind == "cc" && trackId == 0) { "速度路由必須為全域 CC" }
             if (action in setOf("slot-volume", "slot-mute", "slot-solo"))
                 require(kind == "cc" && item.optInt("noteBase", -1) in 0..6 && trackId == 0) {
                     "音軌位置必須是 1–7"
@@ -691,6 +716,7 @@ class LoopController(context: Context,
     private fun serialize(settingsOnly: Boolean, fileFormat: Boolean): JSONObject {
         val root = JSONObject()
             .put("bpm", bpm).put("bars", bars)
+            .put("minMidiVelocity", minMidiVelocity).put("monitorOctaves", monitorOctaves)
             .put("projectTonic", projectKey.tonic).put("projectScaleMode", projectKey.mode)
             .put("beatsPerBar", beatsPerBar).put("beatUnit", beatUnit)
             .put("quantizeDivision", quantizeDivision)
@@ -814,7 +840,7 @@ class LoopController(context: Context,
                 recordActive -> selectedMidiInputs() + audioTargets
                 recordArmed -> armedTargets
                 else -> emptySet()
-            }, tapStartNs != 0L, audioTargets.isNotEmpty())
+            }, tapStartNs != 0L, relativeTempoLocked(), tempoRatio, minMidiVelocity, monitorOctaves)
     }
 
     private fun publish() {
@@ -834,7 +860,7 @@ class LoopController(context: Context,
             startRecordingFromTap(tapStartNs)
         if (playing) {
             val delta = (now - clockNs).coerceAtLeast(0)
-            val increment = delta.toDouble() * bpm * LoopMath.PPQ / 60_000_000_000.0
+            val increment = delta.toDouble() * effectiveBpm * LoopMath.PPQ / 60_000_000_000.0
             if (countInActive) {
                 countInProgress += increment
                 val duration = countInBars * LoopMath.barTicks(beatsPerBar, beatUnit)
@@ -1059,7 +1085,7 @@ class LoopController(context: Context,
             recordStart = armedAt
             audioTargets = if (audioCapture != null) tracks.filter { it.isAudio && it.id in recordingTargets }.map { it.id }.toSet() else emptySet()
             if (audioTargets.isNotEmpty()) {
-                val elapsed = ((absoluteTick - recordStart) * 60_000_000_000.0 / (bpm * LoopMath.PPQ)).toLong()
+                val elapsed = ((absoluteTick - recordStart) * 60_000_000_000.0 / (effectiveBpm * LoopMath.PPQ)).toLong()
                 takeCompensationMs = compensationMs
                 audioCapture?.begin(clockNs - elapsed + (takeCompensationMs * 1_000_000).toLong(), loopSamples())
             }
@@ -1225,6 +1251,7 @@ class LoopController(context: Context,
         if (audioPermissionNeeded()) { audioError = "請授予麥克風錄音權限"; publish(); return }
         audioError = null
         if (tracks.any { it.isAudio && it.id in inputTargetIds }) {
+            if (tempoRatio != 1.0) { tempoRatio = 1.0; syncAudio() }
             if (audioTargets.isNotEmpty()) finishAudio()
             ensureAudioInput()
         }
@@ -1424,7 +1451,7 @@ class LoopController(context: Context,
                 recordingTargets = recordingTargets + track.id
                 captureInput(track, type, note, velocity, absoluteTick)
             } else if (tapStartNs != 0L && track.id in armedTargets) {
-                val position = (eventNs - tapStartNs) * bpm * LoopMath.PPQ / 60_000_000_000.0
+                val position = (eventNs - tapStartNs) * effectiveBpm * LoopMath.PPQ / 60_000_000_000.0
                 if (position >= -LoopMath.preRollTicks(quantizeDivision) && position < 0.0)
                     preRollEvents += Captured(track.id, position, type, note, velocity)
             } else if (countInActive && track.id in armedTargets &&
@@ -1476,14 +1503,14 @@ class LoopController(context: Context,
         if (event.channel == 0 && number in firstKnob..(firstKnob + 7)) {
             val hasEditedKnobs = midiRoutes.any {
                 sameDevice(it) && it.kind == "cc" && it.channel in setOf(-1, 0) &&
-                    it.action in setOf("slot-volume", "metronome-volume", "metronome-toggle", "master")
+                    it.action in setOf("slot-volume", "metronome-volume", "metronome-toggle", "tempo-ratio", "master")
             }
             if (hasEditedKnobs) return null
             val slot = number - firstKnob
             return MidiRoute(-1, event.deviceKey, 0, "cc", number, number, 0,
                 when (slot) {
                     in 0..5 -> "slot-volume"
-                    6 -> "metronome-toggle"
+                    6 -> "tempo-ratio"
                     else -> "master"
                 }, if (slot < 6) slot else -1,
                 ccMode = if (slot == 6) "absolute" else "legacy")
@@ -1492,7 +1519,9 @@ class LoopController(context: Context,
     }
 
     /** Physical source channel is independent from the synth's assigned track channel. */
-    @Synchronized fun onExternalMidi(event: MidiEvent) {
+    @Synchronized fun onExternalMidi(rawEvent: MidiEvent) {
+        val velocity = PerformanceControls.inputVelocity(rawEvent.kind, rawEvent.data2, minMidiVelocity)
+        val event = if (velocity == rawEvent.data2) rawEvent else rawEvent.copy(data2 = velocity)
         if (physicalKeybed.accept(event)) publish()
         val noteSource = if (event.kind in setOf(0x80, 0x90))
             "${event.deviceKey}:${event.deviceId}:${event.port}:${event.channel}:${event.data1}" else null
@@ -1548,6 +1577,7 @@ class LoopController(context: Context,
                             } else if (route.action != "pan") setTrackVolume(target.id, event.data2)
                         }
                     }
+                    "tempo-ratio" -> setTempoRatio(PerformanceControls.midiTempoRatio(event.data2))
                     "metronome-volume" -> setMetronome(event.data2 >= 64)
                     "master" -> masterVolumeFromMidi?.invoke(
                         event.data2.coerceIn(0, 127) / 127f * 1.5f)
@@ -1662,17 +1692,17 @@ class LoopController(context: Context,
         if ((id == null && midiRoutes.size >= 48) || (id != null && midiRoutes.none { it.id == id }) ||
             deviceKey.length > 256 || channel !in -1..15 ||
             kind !in setOf("note", "cc", "program") ||
-            action !in setOf("note", "scale", "custom", "drum-pads", "volume", "pan", "master", "metronome-volume", "select-track", "tap-tempo", "tap-record",
+            action !in setOf("note", "scale", "custom", "drum-pads", "volume", "pan", "master", "metronome-volume", "tempo-ratio", "select-track", "tap-tempo", "tap-record",
                 "mute", "solo", "play-stop", "record-toggle", "metronome-toggle", "next-track",
                 "slot-volume", "slot-mute", "slot-solo", "mute-all") ||
             (kind == "program" && action != "select-track") ||
             (kind != "program" && action == "select-track") ||
-            (action in setOf("volume", "pan", "master", "metronome-volume", "mute", "solo",
+            (action in setOf("volume", "pan", "master", "metronome-volume", "tempo-ratio", "mute", "solo",
                 "play-stop", "record-toggle", "metronome-toggle", "next-track", "tap-tempo", "tap-record",
                 "slot-volume", "slot-mute", "slot-solo", "mute-all") && kind != "cc") ||
             first !in 0..127 || last !in first..127 ||
             (trackId != 0 && tracks.none { it.id == trackId }) ||
-            (trackId == 0) != (action in setOf("master", "metronome-volume", "play-stop", "record-toggle",
+            (trackId == 0) != (action in setOf("master", "metronome-volume", "tempo-ratio", "play-stop", "record-toggle",
                 "metronome-toggle", "next-track", "tap-tempo", "tap-record", "slot-volume", "slot-mute", "slot-solo", "mute-all")) ||
             noteBase !in -1..127 || scaleMode !in MidiPitch.modes ||
             ccMode !in MidiRoute.ccModes ||
@@ -1786,7 +1816,7 @@ class LoopController(context: Context,
             matchesDevice(r) && r.kind == "cc" &&
                 ((r.channel in setOf(-1, 1) && r.first <= 35 && r.last >= 20) ||
                  (r.channel in setOf(-1, 0) &&
-                     (r.action in setOf("slot-volume", "metronome-volume", "master") ||
+                     (r.action in setOf("slot-volume", "metronome-volume", "tempo-ratio", "master") ||
                        (r.action == "metronome-toggle" && r.trackId == 0 &&
                         r.first == r.last && r.first !in 20..35) ||
                       (r.first <= firstKnobCc + 7 && r.last >= firstKnobCc))))
@@ -1808,7 +1838,7 @@ class LoopController(context: Context,
             proposed += MidiRoute(next++, deviceKey, 0, "cc",
                 firstKnobCc + slot, firstKnobCc + slot, 0, "slot-volume", slot)
         proposed += MidiRoute(next++, deviceKey, 0, "cc",
-            firstKnobCc + 6, firstKnobCc + 6, 0, "metronome-toggle",
+            firstKnobCc + 6, firstKnobCc + 6, 0, "tempo-ratio",
             ccMode = "absolute")
         proposed += MidiRoute(next++, deviceKey, 0, "cc",
             firstKnobCc + 7, firstKnobCc + 7, 0, "master")
@@ -1844,6 +1874,7 @@ class LoopController(context: Context,
         lastTapNs = nowNs
         val result = tapTracker.tap(nowMillis)
         if (result != null) {
+            if (!relativeTempoLocked()) setTempoRatio(1.0)
             setBpm(result)
             if (tapTracker.tapCount == 4 && recordArmed && !playing)
                 tapStartNs = nowNs + (tapTracker.meanIntervalMillis.coerceIn(250.0, 1500.0) * 1_000_000.0).toLong()
@@ -1871,6 +1902,30 @@ class LoopController(context: Context,
         updateRecording()
         if (!metronome) NativeEngine.midi(NativeEngine.METRONOME_CLICK, 0, 1, 0)
         publish()
+    }
+
+    @Synchronized fun setTempoRatio(value: Double) {
+        // Native PCM cannot yet be time-stretched. A recorded or armed audio
+        // track must keep its length; the stage indicates this lock.
+        if (relativeTempoLocked()) return
+        val next = value.coerceIn(0.5, 2.0)
+        if (tempoRatio != next) {
+            advance(monotonicNow())
+            tempoRatio = next
+            syncAudio()
+            publish()
+        }
+    }
+
+    @Synchronized fun setMinMidiVelocity(value: Int) {
+        minMidiVelocity = value.coerceIn(1, 127)
+        changed()
+    }
+
+    @Synchronized fun setMonitorOctaves(value: Int) {
+        require(value == 0 || value in 2..4)
+        monitorOctaves = value
+        changed()
     }
 
     @Synchronized fun setBpm(value: Int) {

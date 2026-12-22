@@ -212,7 +212,8 @@ fun PerformancePanel(
     onClear: (Int) -> Unit,
     onRename: (Int) -> Unit,
     midiMessage: String,
-    showInputMeter: Boolean = false
+    showInputMeter: Boolean = false,
+    monitorOctaves: Int = 2
 ) {
     val landscape = LocalConfiguration.current.orientation ==
         android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -256,18 +257,22 @@ fun PerformancePanel(
             }
         }
     }
-    val recordedRanges = state.tracks.filter { it.id in state.inputTargetIds }
-        .mapNotNull { it.pitchRange }
-    val monitorLower = (recordedRanges.map { it.first } +
-        state.keyboardNotes.toList()).minOrNull()
-    val monitorUpper = (recordedRanges.map { it.last } +
-        state.keyboardNotes.toList()).maxOrNull()
-    val monitoringRange = KeyboardOctaveRange.monitorBounds(
-        monitorLower, monitorUpper, shownBase)
+    val octaveCount = monitorOctaves.coerceIn(2, 4)
+    var monitorBase by remember(octaveCount) {
+        mutableIntStateOf(KeyboardOctaveRange.monitorBase(baseNote, octaveCount))
+    }
+    var previousMonitorNotes by remember(octaveCount) { mutableStateOf(emptySet<Int>()) }
+    LaunchedEffect(state.keyboardNotes, keyboardMode, octaveCount) {
+        if (keyboardMode == KeyboardMode.MONITOR) {
+            monitorBase = KeyboardOctaveRange.shiftMonitorBase(
+                monitorBase, state.keyboardNotes - previousMonitorNotes, octaveCount)
+            previousMonitorNotes = state.keyboardNotes.toSet()
+        } else previousMonitorNotes = emptySet()
+    }
     val firstKey = if (keyboardMode == KeyboardMode.MONITOR)
-        monitoringRange.first else shownBase.coerceIn(0, 96)
+        monitorBase else shownBase.coerceIn(0, 96)
     val lastKey = if (keyboardMode == KeyboardMode.MONITOR)
-        monitoringRange.last else firstKey + visibleSemitones
+        firstKey + octaveCount * 12 else firstKey + visibleSemitones
     Column(Modifier.fillMaxSize().padding(horizontal = 6.dp, vertical = 2.dp)) {
         // Project/system configuration are deliberately separate from stage controls.
         Row(Modifier.fillMaxWidth().height(39.dp), verticalAlignment = Alignment.CenterVertically,
@@ -295,7 +300,8 @@ fun PerformancePanel(
             Column(Modifier.width(63.dp).height(50.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center) {
-                Text("${state.bpm} BPM", fontSize = 13.sp, maxLines = 1)
+                Text("${kotlin.math.round(state.bpm * state.tempoRatio).toInt()} BPM", fontSize = 13.sp, maxLines = 1)
+                Text("${"%.2f".format(java.util.Locale.US, state.tempoRatio)}×", fontSize = 11.sp, maxLines = 1)
             }
             Column(Modifier.width(60.dp).height(50.dp).clickable { looper.tapTempo() },
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -569,9 +575,10 @@ fun PerformancePanel(
             AndroidView(
                 factory = { keyboard },
                 update = {
-                    it.configureRange(firstKey, lastKey)
-                    it.velocity = velocity
+                    val animateShift = keyboardMode == KeyboardMode.MONITOR && it.readOnly
                     it.readOnly = keyboardMode == KeyboardMode.MONITOR
+                    it.configureRange(firstKey, lastKey, animateShift)
+                    it.velocity = velocity
                     it.showExternalNotes = state.keyboardNotes
                     it.showExternalVelocities = state.keyboardVelocities
                 },

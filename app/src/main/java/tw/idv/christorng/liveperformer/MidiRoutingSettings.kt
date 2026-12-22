@@ -198,7 +198,7 @@ fun MidiRoutingSettings(
                     TextButton(onClick = {
                         confirmControlsPreset = false
                         feedback = if (looper.applyMpkMiniMk2ControlsPreset(deviceKey, knobFirstCc))
-                            "已安裝 CC A/B 控制；K7 節拍器開關、K8 主音量"
+                            "已安裝 CC A/B 控制；K7 相對速度、K8 主音量"
                         else "MIDI 路由容量不足，無法套用預設"
                         onMessage(feedback)
                     }) { Text("取代舊 CC 設定") }
@@ -277,6 +277,7 @@ fun MidiRoutingSettings(
                 "record-toggle" to "待錄／結束",
                 "tap-tempo" to "Tap Tempo（第四拍啟動已待錄的錄製）",
                 "metronome-toggle" to "節拍器開關",
+                "tempo-ratio" to "相對速度（K7：0.5–2 倍）",
                 "next-track" to "選取下一軌（Momentary）")
             else -> listOf("note" to "原始／半音音高",
                 "scale" to "調性音階", "custom" to "逐鍵指定",
@@ -286,7 +287,7 @@ fun MidiRoutingSettings(
             actions, { selected ->
                 action = selected
                 if (selected in setOf("play-stop", "record-toggle",
-                        "tap-tempo", "metronome-toggle", "next-track", "master", "mute-all",
+                        "tap-tempo", "metronome-toggle", "tempo-ratio", "next-track", "master", "mute-all",
                         "slot-volume", "slot-mute", "slot-solo")) targetTrack = 0
                 else if (targetTrack == 0) targetTrack =
                     state.selectedId.takeIf { it != 0 } ?: state.tracks.firstOrNull()?.id ?: 0

@@ -211,6 +211,7 @@ private fun PerformerScreen() {
     var masterPeak by remember { mutableFloatStateOf(0f) }
     var midiClockTarget by remember { mutableStateOf<Int?>(null) }
     val midiInputRef = remember { mutableStateOf<MidiInput?>(null) }
+    var systemMonitorOctaves by remember { mutableIntStateOf(settings.getInt("monitorOctaves", 2).coerceIn(2, 4)) }
     var baseNote by remember { mutableIntStateOf(settings.getInt("baseNote", 48).coerceIn(0, 127)) }
     var velocity by remember { mutableFloatStateOf(settings.getFloat("velocity", 100f).coerceIn(1f, 127f)) }
     var gain by remember { mutableFloatStateOf(settings.getFloat("gain", 0.8f).coerceIn(0f, 1.5f)) }
@@ -218,6 +219,8 @@ private fun PerformerScreen() {
     var requestedOutputId by remember { mutableIntStateOf(0) } // Device IDs are ephemeral: do not persist.
     var outputs by remember { mutableStateOf(emptyList<AudioDeviceInfo>()) }
     var showOutputs by remember { mutableStateOf(false) }
+    val actualOutputId = remember(audioStatus) { Regex("""outputId (\d+) ·""").find(audioStatus)?.groupValues?.get(1)?.toIntOrNull() }
+    val actualOutputName = outputs.firstOrNull { it.id == actualOutputId }?.let(::audioOutputName)
     var inputs by remember { mutableStateOf(emptyList<AudioDeviceInfo>()) }
     var inputId by remember { mutableIntStateOf(0) }
     var showInputs by remember { mutableStateOf(false) }
@@ -291,15 +294,20 @@ private fun PerformerScreen() {
     }
 
     fun scanAudioOutputs() {
-        inputs = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.isSource }.sortedBy { it.id }
-        if (inputId != 0 && inputs.none { it.id == inputId }) { inputId = 0; monitor = false }
-        outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            .filter { it.isSink }.sortedBy { it.id }
-        if (requestedOutputId != 0 && outputs.none { it.id == requestedOutputId }) {
-            monitor = false
-            requestedOutputId = 0
+        scope.launch {
+            val (newInputs, newOutputs) = withContext(Dispatchers.IO) {
+                audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.isSource }.sortedBy { it.id } to
+                    audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter { it.isSink }.sortedBy { it.id }
+            }
+            inputs = newInputs
+            outputs = newOutputs
+            if (inputId != 0 && inputs.none { it.id == inputId }) { inputId = 0; monitor = false }
+            if (requestedOutputId != 0 && outputs.none { it.id == requestedOutputId }) {
+                monitor = false
+                requestedOutputId = 0
+            }
+            applyInputSettings()
         }
-        applyInputSettings()
     }
 
     // Audio route hotplug and AAudio stream disconnect are handled outside the audio callback.
@@ -754,7 +762,7 @@ private fun PerformerScreen() {
     LaunchedEffect(Unit) {
         while (isActive) {
             delay(500)
-            audioStatus = NativeEngine.status()
+            audioStatus = withContext(Dispatchers.IO) { NativeEngine.status() }
             if (NativeEngine.consumeReconnectRequest() && !restarting) routeRevision++
             withContext(Dispatchers.IO) { NativeEngine.collectRetired() }
         }
@@ -1247,6 +1255,15 @@ private fun PerformerScreen() {
             } else if (settingsPage == SettingsPage.PROJECT) {
             HorizontalDivider()
             ProjectKeySettings(loopState, looper)
+            Text("外接 MIDI 最小力度：${loopState.minMidiVelocity} / 127")
+            Slider(loopState.minMidiVelocity.toFloat(), { looper.setMinMidiVelocity(it.toInt()) }, valueRange = 1f..127f)
+            Text("鍵盤監控音域")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0, 2, 3, 4).forEach { count ->
+                    FilterChip(selected = loopState.monitorOctaves == count, onClick = { looper.setMonitorOctaves(count) },
+                        label = { Text(if (count == 0) "跟隨系統" else "$count 八度") })
+                }
+            }
             HorizontalDivider()
             Text("目前專案", style = MaterialTheme.typography.titleMedium)
             OutlinedButton(onClick = { showCloud = true }) { Text("雲端同步") }
@@ -1399,6 +1416,15 @@ private fun PerformerScreen() {
                 midiInputRef.value?.setClockTarget(id)
             })
             } else if (settingsPage == SettingsPage.SYSTEM_AUDIO) {
+            Text("監控鍵盤預設音域")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(2, 3, 4).forEach { count ->
+                    FilterChip(selected = systemMonitorOctaves == count, onClick = {
+                        systemMonitorOctaves = count
+                        settings.edit().putInt("monitorOctaves", count).apply()
+                    }, label = { Text("$count 八度") })
+                }
+            }
             Text("觸控力度：${velocity.toInt()}")
             Slider(value = velocity, onValueChange = {
                 velocity = it
@@ -1411,30 +1437,34 @@ private fun PerformerScreen() {
                 settings.edit().putFloat("gain", it).apply()
             }, valueRange = 0f..1.5f)
             Text("音訊輸出", style = MaterialTheme.typography.titleMedium)
-            ExposedDropdownMenuBox(expanded = showOutputs, onExpandedChange = { showOutputs = it && !restarting }) {
-                OutlinedTextField(
-                    value = if (requestedOutputId == 0) "自動跟隨系統" else
-                        outputs.firstOrNull { it.id == requestedOutputId }?.let(::audioOutputName) ?: "自動跟隨系統",
-                    onValueChange = {}, readOnly = true, singleLine = true,
-                    label = { Text("輸出裝置") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(showOutputs) },
-                    modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-                )
-                ExposedDropdownMenu(expanded = showOutputs, onDismissRequest = { showOutputs = false }) {
-                    DropdownMenuItem(text = { Text("自動跟隨系統") }, onClick = {
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { showOutputs = !showOutputs }, enabled = !restarting,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(if (requestedOutputId == 0)
+                        "自動跟隨系統（${actualOutputName ?: "確認裝置中…"}）"
+                        else outputs.firstOrNull { it.id == requestedOutputId }?.let(::audioOutputName) ?: "確認裝置中…",
+                        modifier = Modifier.weight(1f))
+                    Text(if (showOutputs) "▲" else "▼")
+                }
+                DropdownMenu(expanded = showOutputs, onDismissRequest = { showOutputs = false }) {
+                    DropdownMenuItem(text = { Text("自動跟隨系統（${actualOutputName ?: "確認裝置中…"}）") }, onClick = {
                         showOutputs = false
-                        monitor = false
-                        requestedOutputId = 0
-                        applyInputSettings()
-                        routeRevision++
+                        if (requestedOutputId != 0) {
+                            monitor = false
+                            requestedOutputId = 0
+                            applyInputSettings()
+                            routeRevision++
+                        }
                     })
                     outputs.forEach { output ->
                         DropdownMenuItem(text = { Text(audioOutputName(output)) }, onClick = {
                             showOutputs = false
-                            monitor = false
-                            requestedOutputId = output.id
-                            applyInputSettings()
-                            routeRevision++
+                            if (requestedOutputId != output.id) {
+                                monitor = false
+                                requestedOutputId = output.id
+                                applyInputSettings()
+                                routeRevision++
+                            }
                         })
                     }
                 }
@@ -1581,6 +1611,7 @@ private fun PerformerScreen() {
             PerformancePanel(
                 state = loopState, looper = looper, keyboard = keyboard,
                 keyboardMode = keyboardMode,
+                monitorOctaves = loopState.monitorOctaves.takeIf { it in 2..4 } ?: systemMonitorOctaves,
                 onKeyboardMode = {
                     keyboardMode = keyboardMode.next()
                     keyboardOverride = true

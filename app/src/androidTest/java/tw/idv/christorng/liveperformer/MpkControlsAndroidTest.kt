@@ -30,7 +30,7 @@ class MpkControlsAndroidTest {
             assertEquals(expectedB, (28..35).map { number ->
                 cc.single { it.first == number && it.channel == 1 }.action
             })
-            assertEquals(List(6) { "slot-volume" } + listOf("metronome-toggle", "master"),
+            assertEquals(List(6) { "slot-volume" } + listOf("tempo-ratio", "master"),
                 (2..9).map { number ->
                     cc.single { it.first == number && it.channel == 0 }.action
                 })
@@ -40,9 +40,15 @@ class MpkControlsAndroidTest {
                 .all { it.ccMode == "absolute" }) // Physical Bank B = Toggle
             assertEquals("absolute", cc.single { it.channel == 0 && it.first == 8 }.ccMode)
             controller.onExternalMidi(MidiEvent(key, "MPKmini2", 1, 0, 0xb0, 8, 0))
-            assertFalse(controller.state.value.metronome)
-            controller.onExternalMidi(MidiEvent(key, "MPKmini2", 1, 0, 0xb0, 8, 127))
+            assertEquals(0.5, controller.state.value.tempoRatio, 0.001)
             assertTrue(controller.state.value.metronome)
+            controller.onExternalMidi(MidiEvent(key, "MPKmini2", 1, 0, 0xb0, 8, 64))
+            assertEquals(1.0, controller.state.value.tempoRatio, 0.001)
+            controller.onExternalMidi(MidiEvent(key, "MPKmini2", 1, 0, 0xb0, 8, 127))
+            assertEquals(2.0, controller.state.value.tempoRatio, 0.001)
+            assertTrue(controller.state.value.metronome)
+            controller.onExternalMidi(MidiEvent(key, "MPKmini2", 1, 0, 0xb1, 22, 127))
+            assertFalse(controller.state.value.metronome)
             assertEquals(2, controller.defaultKnobFirstCc(key))
             val joystickUp = MidiEvent(key, "MPKmini2", 1, 0, 0xb0, 1, 95)
             val joystickDown = joystickUp.copy(data1 = 11)
@@ -66,7 +72,7 @@ class MpkControlsAndroidTest {
             })
             assertEquals("slot-volume",
                 current.single { it.kind == "cc" && it.channel == 0 && it.first == 2 }.action)
-            assertEquals("metronome-toggle",
+            assertEquals("tempo-ratio",
                 current.single { it.kind == "cc" && it.channel == 0 && it.first == 8 }.action)
             assertEquals("master",
                 current.single { it.kind == "cc" && it.channel == 0 && it.first == 9 }.action)

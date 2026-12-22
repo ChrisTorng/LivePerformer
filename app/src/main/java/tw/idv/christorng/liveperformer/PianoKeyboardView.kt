@@ -15,13 +15,20 @@ class PianoKeyboardView(context: Context) : View(context) {
         private set
     var endNote = 72
         private set
-    fun configureRange(start: Int, end: Int) {
+    fun configureRange(start: Int, end: Int, animateShift: Boolean = false) {
         val from = start.coerceIn(0, 127)
         val to = end.coerceIn(from, 127)
         if (baseNote == from && endNote == to) return
         allNotesOff()
+        val previous = baseNote
         baseNote = from
         endNote = to
+        animate().cancel()
+        translationX = 0f
+        if (animateShift && previous != from && width > 0) {
+            translationX = if (from > previous) width * .22f else -width * .22f
+            animate().translationX(0f).setDuration(180L).start()
+        }
         invalidate()
     }
     var velocity = 100
