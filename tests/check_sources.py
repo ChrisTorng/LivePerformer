@@ -242,10 +242,13 @@ assert 'setCountInBars' in looper and 'if (!playing || countInActive) return' in
 assert 'setTrackVolume' in looper and '"keyboardBase"' in looper
 assert 'VerticalLevelMeter' in panel and 'masterPeak' in panel
 assert 'lastMidi' not in panel and 'MidiSystemPanel(midiDevices, midiLogs' in activity
-assert 'configureRange(firstKey, lastKey)' in panel
+assert 'configureRange(firstKey, lastKey, animateShift)' in panel
+assert 'KeyboardOctaveRange.shiftMonitorBase' in panel and 'state.keyboardNotes - previousMonitorNotes' in panel
+assert 'monitorOctaves.coerceIn(2, 4)' in panel and 'firstKey + octaveCount * 12' in panel
+assert 'if (animateShift && previous != from && width > 0)' in keyboard
 assert 'NativeEngine.outputPeak()' in activity and 'outputPeak_' in native
 assert '錄製前預備拍' in activity
-print('PASS: count-in persistence, MIDI level indicators, and adaptive keyboard')
+print('PASS: count-in persistence, MIDI level indicators, and fixed-octave keyboard with animated range shifts')
 
 # v0.4.13 settings, Tap Tempo, independent routes and multi-input regression guards.
 tap = (root/'app/src/main/java/tw/idv/christorng/liveperformer/TapTempoTracker.kt').read_text()
@@ -287,8 +290,9 @@ assert 'releaseDepartedInputs(previous, inputTargetIds)' in number_toggle
 assert 'InputRoutingPolicy.keyboardDestinations' in looper
 assert 'isCountInPreRoll' in looper and 'fun isCountInPreRoll' in math
 assert '"metronome-toggle"' in looper and 'NativeEngine.METRONOME_CLICK' in looper
+assert '"tempo-ratio" -> setTempoRatio(PerformanceControls.midiTempoRatio(event.data2))' in looper
 assert 'finishRecordingPass(' in looper and 'lastMidiMessage' in activity
-print('PASS: continuous replace recording, keyboard MIDI monitor and K7 click toggle')
+print('PASS: continuous replace recording, keyboard MIDI monitor, K7 tempo ratio and independent click toggle')
 print('PASS: immersive mode, horizontal settings gain, compact stage faders and single/multi input selection')
 
 assert 'addAudioTrack' in looper and 'setAudioClip' in native_kt
