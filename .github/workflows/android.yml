@@ -163,12 +163,7 @@ jobs:
               [[ "$CODE" -gt "$OLD" ]] || { echo "::error::versionCode must increase beyond $tag"; exit 1; }
             fi
           done <<< "$TAGS"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LivePerformer-signed
-          path: dist/
-          if-no-files-found: error
-          retention-days: 30
+      # The signed files are published directly to the release below; do not duplicate them as CI artifacts.
       - name: Publish permanent signed APK
         env:
           GH_TOKEN: ${{ github.token }}
