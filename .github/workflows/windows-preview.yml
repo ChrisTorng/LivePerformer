@@ -1,6 +1,10 @@
 name: Windows desktop
-# Windows builds are on demand while the desktop preview is not in use.
 on:
+  push:
+    branches: [main]
+    paths: ['desktop/**', 'app/src/main/java/tw/idv/christorng/liveperformer/PortableLoop.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/LoopMath.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/ArrangementPlan.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/CloudProjects.kt', 'app/src/main/java/tw/idv/christorng/liveperformer/GmPrograms.kt', 'app/build.gradle.kts', '.github/workflows/windows-preview.yml']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
@@ -80,6 +84,7 @@ jobs:
             Get-Content $report
           } finally { $env:PATH = $oldPath }
       - uses: actions/upload-artifact@v4
+        if: github.ref != 'refs/heads/main'
         with:
           name: LivePerformer-Windows-x64
           path: |
